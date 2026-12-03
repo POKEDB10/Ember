@@ -6,7 +6,7 @@ const path = require('path');
 const {
   Document, Packer, Paragraph, TextRun, HeadingLevel, AlignmentType, ImageRun, Table, TableRow, TableCell,
   WidthType, ShadingType, BorderStyle, Footer, PageNumber, LevelFormat, TableOfContents, TabStopType,
-  VerticalAlign, PageOrientation,
+  VerticalAlign,
 } = require('docx');
 
 const ROOT = path.resolve(__dirname, '..', '..', '..');
@@ -17,7 +17,6 @@ const PAGE_W = 11906, PAGE_H = 16838; // A4
 const M_LEFT = 1600, M_RIGHT = 1300, M_TOP = 1300, M_BOTTOM = 1300;
 const TEXT_W = PAGE_W - M_LEFT - M_RIGHT;
 const PX = (twips) => Math.floor(twips / 15); // twips to pixels at 96 dpi
-const L_MARGIN = 1000, L_TEXT_W = PAGE_H - 2 * L_MARGIN;
 
 // ---------- helpers ----------
 const run = (text, o = {}) => new TextRun({ text, font: FONT, ...o });
@@ -68,8 +67,8 @@ function pair(a, b, maxH = 470) {
   return [new Table({ width: { size: TEXT_W, type: WidthType.DXA }, columnWidths: [half, TEXT_W - half], borders: NOB,
     rows: [new TableRow({ cantSplit: true, children: [cell(a), cell(b)] })] }), new Paragraph({ spacing: { after: 60 }, children: [] })];
 }
-// a diagram on its own landscape page, so its labels stay readable in print
-const wide = (file, text) => ({ wide: figure(file, text, PX(L_TEXT_W), 600) });
+// a wide diagram turned a quarter left on its own portrait page, so it fills A4 and stays readable in print
+const wide = (file, text) => ({ wide: figure(file.replace('.png', '-portrait.png'), text, PX(TEXT_W), 860) });
 
 let tableNo = 0;
 const LINE = { style: BorderStyle.SINGLE, size: 4, color: '000000' };
@@ -204,7 +203,7 @@ const body = [
   p(`The server can run on Render's free plan, which wipes its disk on every restart, so the disk is only a cache and the real copy lives encrypted on rootz.so. For the demo we run the same server on a laptop and publish it at ember.pokedb.site through a Cloudflare tunnel.`),
 
   h2('2.4 Class diagrams'),
-  p(`The program has well over a hundred classes, so we drew two diagrams with only the parts that matter for the design (Figures 3 and 4, printed on landscape pages after Section 2.5).`),
+  p(`The program has well over a hundred classes, so we drew two diagrams with only the parts that matter for the design (Figures 3 and 4, each on its own page after Section 2.5, turned sideways to fit A4).`),
   p(`On the server, EmberServer creates one ConnectionHandler (a member inner class) per connected device and keeps a map from each user to all of that user's connections, which is what makes multi-device delivery work. StorageEngine is an interface with two implementations: InMemoryStorageEngine for the tests and WalStorageEngine, which logs each change to a file and holds an InMemoryStorageEngine inside it for reads. WalStorageEngine can be given a StorageReplica (the Strategy pattern); BlobStoreReplica encrypts records and uploads them through the BlobStore interface, which RootzBlobStore implements.`),
   p(`On the client, ClientController only knows the ServerLink interface, so the same Swing app works over a TLS socket or a WebSocket and the choice is made at run time. ClientStateModel notifies the Swing panels through ClientModelListener (the Observer pattern). The lower part of Figure 4 shows our checked exception hierarchy, which starts at EmberException.`),
   h2('2.5 Sequence diagram'),
@@ -307,14 +306,14 @@ public final class AuthorizationException extends EmberException { ... }
   ...table(['Area', 'What the tests check', 'Tests'], tests, [22, 68, 10], 'Automated tests, all passing'),
 
   h2('3.9 Screenshots'),
-  p(`The screenshots below are of the real website and desktop app, with the demo accounts (Alice, Bob and Charlie) that the server can create for a fresh install.`),
+  p(`The screenshots below are of the real website and desktop app, with the demo accounts (Alice, Bob and Charlie) that the server can create for a fresh install. We used the light Paper theme so they print clearly in black and white.`),
   ...figure('docs/screenshots/report-web-chat.png', 'A direct chat with a pinned message, reactions and the action bar of a selected message'),
   ...figure('docs/screenshots/report-web-group-poll.png', 'Group chat with a poll'),
   ...pair(['docs/screenshots/report-web-pulse.png', 'Campus Pulse feed'], ['docs/screenshots/report-web-composer.png', 'Writing a new post']),
   ...pair(['docs/screenshots/report-web-settings.png', 'Settings tab'], ['docs/screenshots/report-web-mobile.png', 'The website on a phone'], 520),
   ...figure('docs/screenshots/report-web-signup-code.png', 'Sign-up asks for the code sent by email', 330),
-  ...figure('docs/screenshots/report-web-group-call.png', `Full-screen group call: Bob has raised a hand and Charlie's camera is off (the video is Chrome's test camera)`),
-  ...figure('docs/screenshots/desktop-chat-amber.png', 'The Swing desktop app'),
+  ...figure('docs/screenshots/report-web-group-call.png', `Full-screen group call: Bob has raised a hand and Charlie's camera is off (the green video is Chrome's built-in test camera)`),
+  ...figure('docs/screenshots/phase-5-light-1280x720.png', 'The Swing desktop app (light theme), with Arabic text and emoji'),
 
   h2('3.10 Problems we ran into'),
   p(`Our first online demo ran through a free tunnel from a laptop, and the link changed on every restart and died whenever the laptop slept. Moving to Render fixed the link, but Render wipes its disk on restart, which is why we built the encrypted off-server copy. On rootz.so a deleted file still appeared in folder listings but returned "not found", so the restore code had to treat a listed file as possibly missing.`),
@@ -352,8 +351,6 @@ public final class AuthorizationException extends EmberException { ... }
 const footer = { default: new Footer({ children: [new Paragraph({ alignment: AlignmentType.CENTER,
   children: [new TextRun({ font: FONT, size: 20, children: [PageNumber.CURRENT] })] })] }) };
 const portrait = { size: { width: PAGE_W, height: PAGE_H }, margin: { top: M_TOP, bottom: M_BOTTOM, left: M_LEFT, right: M_RIGHT, header: 640, footer: 640 } };
-const landscape = { size: { width: PAGE_W, height: PAGE_H, orientation: PageOrientation.LANDSCAPE },
-  margin: { top: L_MARGIN, bottom: L_MARGIN, left: L_MARGIN, right: L_MARGIN, header: 500, footer: 500 } };
 
 const sections = [{ properties: { page: portrait }, children: cover }];
 let chunk = [];
@@ -364,7 +361,7 @@ const flush = (page) => {
   chunk = []; first = false;
 };
 for (const item of body) {
-  if (item && item.wide) { flush(portrait); chunk = item.wide; flush(landscape); } else chunk.push(item);
+  if (item && item.wide) { flush(portrait); chunk = item.wide; flush(portrait); } else chunk.push(item);
 }
 flush(portrait);
 

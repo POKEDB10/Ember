@@ -314,3 +314,4 @@ button.danger-text { color: var(--err); }
 .tile.hand .who::before { content: "✋ "; }
 .tile.muted .who::after { content: " 🔇"; }
 #callBox .titlebar .tools { display: flex; align-items: center; gap: 8px; }
+.tile.camoff .who { color: var(--text); text-shadow: none; } /* the tile is light in light themes: white text would vanish */

@@ -11,8 +11,9 @@ public class Diagrams {
     static final double S = 2.0;
     static final Font NAME = new Font("Arial", Font.BOLD, 13), BODY = new Font("Arial", Font.PLAIN, 11),
             ITAL = new Font("Arial", Font.ITALIC, 11), LABEL = new Font("Arial", Font.PLAIN, 10);
-    static final Color INK = new Color(0x222222), FILL = new Color(0xFFF7EC), IFACE = new Color(0xEEF3FF),
-            EXC = new Color(0xFFEDED), EDGE = new Color(0x444444), NOTE = new Color(0xFFFBD6);
+    // Black on white so the report prints cleanly on a black-and-white printer.
+    static final Color INK = Color.BLACK, FILL = Color.WHITE, IFACE = Color.WHITE,
+            EXC = Color.WHITE, EDGE = Color.BLACK, NOTE = Color.WHITE;
 
     record Box(String id, double x, double y, double w, double h, String stereo, String name,
             List<String> attrs, List<String> ops, Color fill) {
@@ -132,7 +133,7 @@ public class Diagrams {
             int w = m.stringWidth(label);
             g.setColor(Color.WHITE);
             g.fill(new Rectangle2D.Double(mx - w / 2.0 - 2, my - 9, w + 4, 12));
-            g.setColor(new Color(0x333366));
+            g.setColor(Color.BLACK);
             g.drawString(label, (float) (mx - w / 2.0), (float) (my + 1));
         }
     }
@@ -285,7 +286,7 @@ public class Diagrams {
         cls("bsr", 900, 560, 250, "", "BlobStoreReplica", "- uploader: ScheduledExecutor", "- seal / open  (AES-256-GCM)|- putBlob / getBlob", FILL);
         cls("blob", 900, 730, 250, "interface", "BlobStore", "", "+ list / put / get / delete", IFACE);
         cls("rootz", 600, 790, 230, "", "RootzBlobStore", "- http: HttpClient", "~ findSubfolder(key, parent, name)", FILL);
-        cls("ex", 60, 690, 200, "", "java.lang.Thread", "", "", new Color(0xF2F2F2));
+        cls("ex", 60, 690, 200, "", "java.lang.Thread", "", "", new Color(0xEEEEEE));
         cls("auto", 20, 800, 180, "", "AutoSaveThread", "", "+ run(): flush + compact", FILL);
         cls("reaper", 215, 800, 180, "", "ExpiryReaperThread", "", "+ run(): purge expired", FILL);
         edge("server", "handler", Kind.COMPOSE, "1 .. *");
@@ -315,17 +316,17 @@ public class Diagrams {
         cls("link", 420, 50, 250, "interface", "ServerLink", "", "+ input() / output()|+ isClosed()|+ describe()", IFACE);
         cls("tls", 380, 220, 150, "", "TlsLink", "- socket: SSLSocket", "", FILL);
         cls("ws", 560, 220, 170, "", "WebSocketLink", "- socket: WebSocket", "+ onBinary(...)", FILL);
-        cls("thread", 140, 510, 180, "", "java.lang.Thread", "", "", new Color(0xF2F2F2));
+        cls("thread", 140, 510, 180, "", "java.lang.Thread", "", "", new Color(0xEEEEEE));
         cls("out", 40, 400, 180, "", "OutboundSenderThread", "- queue: LinkedList", "+ enqueue(frame)", FILL);
         cls("in", 240, 400, 180, "", "InboundReceiverThread", "", "+ run()", FILL);
         cls("model", 780, 50, 230, "", "ClientStateModel", "- conversations: Map", "+ addMessage(Message)|- fire(event, message)", FILL);
         cls("listener", 780, 230, 230, "interface", "ClientModelListener", "", "+ onModelChanged(...)", IFACE);
-        cls("jpanel", 1040, 230, 120, "", "JPanel", "", "", new Color(0xF2F2F2));
+        cls("jpanel", 1040, 230, 120, "", "JPanel", "", "", new Color(0xEEEEEE));
         cls("conv", 780, 360, 200, "", "ConversationPanel", "", "", FILL);
         cls("list", 1000, 360, 160, "", "ChatListPanel", "", "", FILL);
         cls("hasher", 780, 470, 210, "interface", "PasswordHasher", "", "+ hash / verify", IFACE);
         cls("pbkdf", 780, 570, 210, "", "Pbkdf2PasswordHasher", "", "", FILL);
-        cls("exc", 40, 610, 170, "", "java.lang.Exception", "", "", new Color(0xF2F2F2));
+        cls("exc", 40, 610, 170, "", "java.lang.Exception", "", "", new Color(0xEEEEEE));
         cls("ember", 260, 610, 170, "", "EmberException", "", "", EXC);
         double ex = 40;
         String[] subs = {"ValidationException", "AuthorizationException", "AuthenticationException", "ResourceNotFoundException", "RateLimitedException", "MediaValidationException"};
@@ -404,7 +405,7 @@ public class Diagrams {
             } else {
                 line(new Point2D.Double(x[a], y), new Point2D.Double(x[b], y), reply ? Kind.DEPEND : Kind.ASSOC, null);
                 g.setFont(LABEL);
-                g.setColor(new Color(0x333366));
+                g.setColor(Color.BLACK);
                 String text = n++ + ". " + s[2];
                 double tx = Math.min(x[a], x[b]) + 8;
                 g.drawString(text, (float) tx, (float) (y - 5));
@@ -556,5 +557,16 @@ public class Diagrams {
         callSequence(dir);
         callStates(dir);
         callCrc(dir);
+        // The wide diagrams also come turned a quarter left, to fill a portrait A4 page when printed.
+        for (String name : new String[] {"fig3-server-classes", "fig4-client-classes", "fig5-sequence"}) {
+            BufferedImage in = javax.imageio.ImageIO.read(new File(dir, name + ".png"));
+            BufferedImage out = new BufferedImage(in.getHeight(), in.getWidth(), BufferedImage.TYPE_INT_RGB);
+            for (int y = 0; y < in.getHeight(); y++) {
+                for (int x = 0; x < in.getWidth(); x++) {
+                    out.setRGB(y, in.getWidth() - 1 - x, in.getRGB(x, y));
+                }
+            }
+            javax.imageio.ImageIO.write(out, "png", new File(dir, name + "-portrait.png"));
+        }
     }
 }
