@@ -17,8 +17,9 @@ def prop(name, value):
 
 
 here = os.path.dirname(os.path.abspath(__file__))
-docx = os.path.join(here, '..', 'Ember_Report.docx')
-pdf = os.path.join(here, '..', 'Ember_Report.pdf')
+name = sys.argv[1] if len(sys.argv) > 1 else 'Ember_Report'
+docx = os.path.join(here, '..', name + '.docx')
+pdf = os.path.join(here, '..', name + '.pdf')
 soffice = os.path.join(os.path.dirname(sys.executable), 'soffice.exe')
 profile = uno.systemPathToFileUrl(tempfile.mkdtemp(prefix='ember-lo-'))  # never touches a running LibreOffice
 proc = subprocess.Popen([soffice, '-env:UserInstallation=' + profile, '--headless', '--invisible', '--norestore',

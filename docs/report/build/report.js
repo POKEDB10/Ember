@@ -5,15 +5,21 @@ const fs = require('fs');
 const path = require('path');
 const {
   Document, Packer, Paragraph, TextRun, HeadingLevel, AlignmentType, ImageRun, Table, TableRow, TableCell,
-  WidthType, ShadingType, BorderStyle, Footer, PageNumber, LevelFormat, TableOfContents, TabStopType,
-  VerticalAlign,
+  WidthType, ShadingType, BorderStyle, Footer, Header, PageNumber, LevelFormat, TableOfContents, TabStopType,
+  VerticalAlign, PageOrientation,
 } = require('docx');
 
 const ROOT = path.resolve(__dirname, '..', '..', '..');
-const OUT = path.join(ROOT, 'docs', 'report', 'Ember_Report.docx');
+// EDITION=print: the copy for printing (portrait A4 only, black and white). Otherwise the PDF to upload (colour, landscape diagrams).
+const PRINT = process.env.EDITION === 'print';
+const PAGE_W = 11906, PAGE_H = 16838; // A4
+const OUT = path.join(ROOT, 'docs', 'report', PRINT ? 'Ember_Report_Print.docx' : 'Ember_Report.docx');
+const FIG = PRINT ? 'docs/report/figures-bw/' : 'docs/report/figures/';
+const ACCENT = PRINT ? '333333' : '8A3A12', RULE = PRINT ? '999999' : 'BFA88C';
+const HEAD_FILL = PRINT ? 'E8E8E8' : 'F1E6D6', CODE_FILL = PRINT ? 'F2F2F2' : 'F6F2EC';
+const L_MARGIN = 1000, L_TEXT_W = PAGE_H - 2 * L_MARGIN;
 const FONT = 'Times New Roman';
 const SANS = 'Arial'; // cover only
-const PAGE_W = 11906, PAGE_H = 16838; // A4
 const M_LEFT = 1600, M_RIGHT = 1300, M_TOP = 1300, M_BOTTOM = 1300;
 const TEXT_W = PAGE_W - M_LEFT - M_RIGHT;
 const PX = (twips) => Math.floor(twips / 15); // twips to pixels at 96 dpi
@@ -23,13 +29,16 @@ const run = (text, o = {}) => new TextRun({ text, font: FONT, ...o });
 const rich = (parts) => parts.map((x) => (typeof x === 'string' ? run(x) : run(x[0], x[1])));
 const p = (text, o = {}) => new Paragraph({ children: typeof text === 'string' ? [run(text)] : rich(text),
   spacing: { after: 140 }, alignment: AlignmentType.JUSTIFIED, ...o });
-const h1 = (text, newPage = true) => new Paragraph({ heading: HeadingLevel.HEADING_1, pageBreakBefore: newPage, children: [run(text)] });
+const h1 = (text, newPage = true) => new Paragraph({ heading: HeadingLevel.HEADING_1, pageBreakBefore: newPage, children: [run(text)],
+  border: { bottom: { style: BorderStyle.SINGLE, size: 12, color: ACCENT, space: 4 } } });
 const h2 = (text) => new Paragraph({ heading: HeadingLevel.HEADING_2, children: [run(text)] });
 const bullet = (text) => new Paragraph({ numbering: { reference: 'bullets', level: 0 }, spacing: { after: 60 },
   alignment: AlignmentType.LEFT, children: typeof text === 'string' ? [run(text)] : rich(text) });
 const code = (lines) => lines.split('\n').map((line, i, all) => new Paragraph({
   spacing: { after: i === all.length - 1 ? 200 : 0, before: i === 0 ? 80 : 0, line: 240 },
-  indent: { left: 360 }, keepLines: true, keepNext: i < all.length - 1,
+  shading: { type: ShadingType.CLEAR, fill: CODE_FILL, color: 'auto' },
+  border: { left: { style: BorderStyle.SINGLE, size: 18, color: ACCENT, space: 8 } },
+  indent: { left: 240, right: 120 }, keepLines: true, keepNext: i < all.length - 1,
   children: [new TextRun({ text: line || ' ', font: 'Consolas', size: 18 })],
 }));
 
@@ -52,7 +61,7 @@ const image = (file, maxW, maxH) => {
 };
 let figureNo = 0;
 const caption = (text) => { figureNo++; return new Paragraph({ alignment: AlignmentType.CENTER, spacing: { before: 60, after: 240 },
-  children: [run('Figure ' + figureNo + ': ' + text, { size: 22 })] }); };
+  children: [run('Figure ' + figureNo + '. ', { bold: true, size: 22 }), run(text, { italics: true, size: 22 })] }); };
 function figure(file, text, maxW = PX(TEXT_W), maxH = 560) {
   return [new Paragraph({ alignment: AlignmentType.CENTER, spacing: { before: 120, after: 0 }, keepNext: true, children: [image(file, maxW, maxH)] }),
     caption(text)];
@@ -68,21 +77,24 @@ function pair(a, b, maxH = 470) {
     rows: [new TableRow({ cantSplit: true, children: [cell(a), cell(b)] })] }), new Paragraph({ spacing: { after: 60 }, children: [] })];
 }
 // a wide diagram turned a quarter left on its own portrait page, so it fills A4 and stays readable in print
-const wide = (file, text) => ({ wide: figure(file.replace('.png', '-portrait.png'), text, PX(TEXT_W), 860) });
+const wide = (file, text) => ({ wide: PRINT ? figure(file.replace('.png', '-portrait.png'), text, PX(TEXT_W), 860)
+  : figure(file, text, PX(L_TEXT_W), 560) });
 
 let tableNo = 0;
-const LINE = { style: BorderStyle.SINGLE, size: 4, color: '000000' };
-const GRID = { top: LINE, bottom: LINE, left: LINE, right: LINE, insideHorizontal: LINE, insideVertical: LINE };
+const line_ = (size, color) => ({ style: BorderStyle.SINGLE, size, color });
+const GRID = { top: line_(12, ACCENT), bottom: line_(12, ACCENT), left: NONE, right: NONE, insideHorizontal: line_(4, RULE), insideVertical: NONE };
 function table(headers, rows, widths, title) {
   const total = widths.reduce((a, c) => a + c, 0);
   const scaled = widths.map((x) => Math.round(x * TEXT_W / total));
   scaled[scaled.length - 1] += TEXT_W - scaled.reduce((a, c) => a + c, 0);
   const cell = (text, i, head) => new TableCell({ width: { size: scaled[i], type: WidthType.DXA },
-    margins: { top: 50, bottom: 50, left: 100, right: 100 },
+    shading: head ? { type: ShadingType.CLEAR, fill: HEAD_FILL, color: 'auto' } : undefined,
+    borders: head ? { bottom: line_(8, ACCENT) } : undefined,
+    margins: { top: 60, bottom: 60, left: 100, right: 100 },
     children: [new Paragraph({ spacing: { after: 0, line: 252 }, children: [run(text, { bold: head, size: 22 })] })] });
   tableNo++;
   return [
-    new Paragraph({ spacing: { before: 160, after: 80 }, keepNext: true, children: [run('Table ' + tableNo + ': ' + title, { size: 22 })] }),
+    new Paragraph({ spacing: { before: 160, after: 80 }, keepNext: true, children: [run('Table ' + tableNo + '. ', { bold: true, size: 22 }), run(title, { italics: true, size: 22 })] }),
     new Table({ width: { size: TEXT_W, type: WidthType.DXA }, columnWidths: scaled, borders: GRID,
       rows: [new TableRow({ tableHeader: true, children: headers.map((x, i) => cell(x, i, true)) }),
         ...rows.map((r) => new TableRow({ cantSplit: true, children: r.map((x, i) => cell(x, i, false)) }))] }),
@@ -195,22 +207,22 @@ const body = [
 
   h2('2.2 Use case diagram'),
   p(`Figure 1 shows who uses the system. A student can use every messaging and social feature; an administrator is a student with two extra powers. Two outside systems take part: browser push services, which deliver notifications, and rootz.so, which stores the encrypted backup. Every use case that touches a stored object goes through the server's permission check.`),
-  ...figure('docs/report/figures/fig1-use-case.png', 'Use case diagram', PX(TEXT_W), 340),
+  ...figure(FIG + 'fig1-use-case.png', 'Use case diagram', PX(TEXT_W), 340),
 
   h2('2.3 Architecture'),
-  ...figure('docs/report/figures/fig2-deployment.png', 'Architecture and deployment', PX(TEXT_W), 300),
+  ...figure(FIG + 'fig2-deployment.png', 'Architecture and deployment', PX(TEXT_W), 300),
   p(`Every client talks to one server (Figure 2). A browser loads the website and opens a WebSocket; the desktop app uses the same WebSocket when given the site address, or a direct TLS socket on a local network. The same binary frames travel either way, so one set of rules covers every device. Each frame has an 18-byte header (a magic number, version, opcode, request id and length) and a payload of key=value lines. The server reads the length first and refuses anything over the limit before allocating memory: 4 KB before login and 25 MB after. We never use Java serialization on data from the network.`),
   p(`The server can run on Render's free plan, which wipes its disk on every restart, so the disk is only a cache and the real copy lives encrypted on rootz.so. For the demo we run the same server on a laptop and publish it at ember.pokedb.site through a Cloudflare tunnel.`),
 
   h2('2.4 Class diagrams'),
-  p(`The program has well over a hundred classes, so we drew two diagrams with only the parts that matter for the design (Figures 3 and 4, each on its own page after Section 2.5, turned sideways to fit A4).`),
+  p(`The program has well over a hundred classes, so we drew two diagrams with only the parts that matter for the design (Figures 3 and 4, ${PRINT ? 'each on its own page after Section 2.5, turned sideways to fit A4' : 'on landscape pages after Section 2.5'}).`),
   p(`On the server, EmberServer creates one ConnectionHandler (a member inner class) per connected device and keeps a map from each user to all of that user's connections, which is what makes multi-device delivery work. StorageEngine is an interface with two implementations: InMemoryStorageEngine for the tests and WalStorageEngine, which logs each change to a file and holds an InMemoryStorageEngine inside it for reads. WalStorageEngine can be given a StorageReplica (the Strategy pattern); BlobStoreReplica encrypts records and uploads them through the BlobStore interface, which RootzBlobStore implements.`),
   p(`On the client, ClientController only knows the ServerLink interface, so the same Swing app works over a TLS socket or a WebSocket and the choice is made at run time. ClientStateModel notifies the Swing panels through ClientModelListener (the Observer pattern). The lower part of Figure 4 shows our checked exception hierarchy, which starts at EmberException.`),
   h2('2.5 Sequence diagram'),
   p(`Figure 5 (after the class diagrams) follows one message from Alice to Bob. Alice's browser sends a CMD_MSG_SEND frame; the connection handler stores it (which gives it a sequence number), acknowledges it to Alice and delivers it to every device Bob has online. When Bob opens the chat his device sends a READ receipt and Alice sees two ticks. If Bob has no device online, the server sends an encrypted push notification instead. Every two seconds a background thread uploads the newest log records to rootz.so.`),
-  wide('docs/report/figures/fig3-server-classes.png', 'Server class diagram'),
-  wide('docs/report/figures/fig4-client-classes.png', 'Client class diagram, with the exception hierarchy'),
-  wide('docs/report/figures/fig5-sequence.png', 'Sequence diagram: sending one message'),
+  wide(FIG + 'fig3-server-classes.png', 'Server class diagram'),
+  wide(FIG + 'fig4-client-classes.png', 'Client class diagram, with the exception hierarchy'),
+  wide(FIG + 'fig5-sequence.png', 'Sequence diagram: sending one message'),
 
   h1('3 Implementation'),
   h2('3.1 Code modules'),
@@ -306,14 +318,14 @@ public final class AuthorizationException extends EmberException { ... }
   ...table(['Area', 'What the tests check', 'Tests'], tests, [22, 68, 10], 'Automated tests, all passing'),
 
   h2('3.9 Screenshots'),
-  p(`The screenshots below are of the real website and desktop app, with the demo accounts (Alice, Bob and Charlie) that the server can create for a fresh install. We used the light Paper theme so they print clearly in black and white.`),
+  p(`The screenshots below are of the real website and desktop app, with the demo accounts (Alice, Bob and Charlie) that the server can create for a fresh install.`),
   ...figure('docs/screenshots/report-web-chat.png', 'A direct chat with a pinned message, reactions and the action bar of a selected message'),
   ...figure('docs/screenshots/report-web-group-poll.png', 'Group chat with a poll'),
   ...pair(['docs/screenshots/report-web-pulse.png', 'Campus Pulse feed'], ['docs/screenshots/report-web-composer.png', 'Writing a new post']),
   ...pair(['docs/screenshots/report-web-settings.png', 'Settings tab'], ['docs/screenshots/report-web-mobile.png', 'The website on a phone'], 520),
   ...figure('docs/screenshots/report-web-signup-code.png', 'Sign-up asks for the code sent by email', 330),
   ...figure('docs/screenshots/report-web-group-call.png', `Full-screen group call: Bob has raised a hand and Charlie's camera is off (the green video is Chrome's built-in test camera)`),
-  ...figure('docs/screenshots/phase-5-light-1280x720.png', 'The Swing desktop app (light theme), with Arabic text and emoji'),
+  ...figure('docs/screenshots/desktop-chat-amber.png', 'The Swing desktop app'),
 
   h2('3.10 Problems we ran into'),
   p(`Our first online demo ran through a free tunnel from a laptop, and the link changed on every restart and died whenever the laptop slept. Moving to Render fixed the link, but Render wipes its disk on restart, which is why we built the encrypted off-server copy. On rootz.so a deleted file still appeared in folder listings but returned "not found", so the restore code had to treat a listed file as possibly missing.`),
@@ -350,6 +362,12 @@ public final class AuthorizationException extends EmberException { ... }
 // ---------- page setup ----------
 const footer = { default: new Footer({ children: [new Paragraph({ alignment: AlignmentType.CENTER,
   children: [new TextRun({ font: FONT, size: 20, children: [PageNumber.CURRENT] })] })] }) };
+const landscape = { size: { width: PAGE_W, height: PAGE_H, orientation: PageOrientation.LANDSCAPE },
+  margin: { top: L_MARGIN, bottom: L_MARGIN, left: L_MARGIN, right: L_MARGIN, header: 500, footer: 500 } };
+const small = (text, o = {}) => new TextRun({ text, font: FONT, size: 20, color: '555555', ...o });
+const header = (width) => ({ default: new Header({ children: [new Paragraph({ tabStops: [{ type: TabStopType.RIGHT, position: width }],
+  border: { bottom: { style: BorderStyle.SINGLE, size: 4, color: RULE, space: 4 } },
+  children: [small('Ember', { bold: true, color: ACCENT }), small('	CS F213 Project Report')] })] }) });
 const portrait = { size: { width: PAGE_W, height: PAGE_H }, margin: { top: M_TOP, bottom: M_BOTTOM, left: M_LEFT, right: M_RIGHT, header: 640, footer: 640 } };
 
 const sections = [{ properties: { page: portrait }, children: cover }];
@@ -357,11 +375,11 @@ let chunk = [];
 let first = true;
 const flush = (page) => {
   if (!chunk.length) return;
-  sections.push({ properties: { page, ...(first ? { pageNumbers: { start: 1 } } : {}) }, footers: footer, children: chunk });
+  sections.push({ properties: { page, ...(first ? { pageNumbers: { start: 1 } } : {}) }, headers: header(page === portrait ? TEXT_W : L_TEXT_W), footers: footer, children: chunk });
   chunk = []; first = false;
 };
 for (const item of body) {
-  if (item && item.wide) { flush(portrait); chunk = item.wide; flush(portrait); } else chunk.push(item);
+  if (item && item.wide) { flush(portrait); chunk = item.wide; flush(PRINT ? portrait : landscape); } else chunk.push(item);
 }
 flush(portrait);
 
@@ -372,15 +390,15 @@ const doc = new Document({
     default: { document: { run: { font: FONT, size: 24 }, paragraph: { spacing: { line: 276 } } } },
     paragraphStyles: [
       { id: 'Heading1', name: 'Heading 1', basedOn: 'Normal', next: 'Normal', quickFormat: true,
-        run: { font: FONT, size: 28, bold: true },
+        run: { font: FONT, size: 28, bold: true, color: ACCENT, allCaps: true, characterSpacing: 20 },
         paragraph: { spacing: { before: 120, after: 200 }, keepNext: true, outlineLevel: 0 } },
       { id: 'Heading2', name: 'Heading 2', basedOn: 'Normal', next: 'Normal', quickFormat: true,
-        run: { font: FONT, size: 28, bold: true },
+        run: { font: FONT, size: 28, bold: true, color: '222222' },
         paragraph: { spacing: { before: 240, after: 100 }, keepNext: true, outlineLevel: 1 } },
     ],
   },
-  numbering: { config: [{ reference: 'bullets', levels: [{ level: 0, format: LevelFormat.BULLET, text: '•', alignment: AlignmentType.LEFT,
-    style: { paragraph: { indent: { left: 540, hanging: 300 } } } }] }] },
+  numbering: { config: [{ reference: 'bullets', levels: [{ level: 0, format: LevelFormat.BULLET, text: '▪', alignment: AlignmentType.LEFT,
+    style: { paragraph: { indent: { left: 540, hanging: 300 } }, run: { color: ACCENT } } }] }] },
   sections,
 });
 Packer.toBuffer(doc).then((buf) => { fs.writeFileSync(OUT, buf); console.log('wrote ' + OUT); });
