@@ -123,23 +123,27 @@ const coverCell = (text, i, head) => new TableCell({ width: { size: CW[i], type:
   margins: { top: 70, bottom: 70, left: 110, right: 110 },
   children: [new Paragraph({ alignment: i === 0 ? AlignmentType.CENTER : AlignmentType.LEFT, children: [run(text, { bold: head })] })] });
 const cover = [
+  new Paragraph({ alignment: AlignmentType.CENTER, spacing: { after: 160 }, children: [image('docs/report/figures/bits-logo.png', 120, 103)] }),
   center('BITS PILANI, DUBAI CAMPUS', { bold: true, size: 28, characterSpacing: 40 }, 60),
-  center('CS F213  Object Oriented Programming', { size: 24 }, 900),
+  center('Dubai International Academic City, Dubai, U.A.E.', { size: 22 }, 60),
+  center('CS F213  Object Oriented Programming', { size: 24 }, 500),
   rule(300),
   center('EMBER', { bold: true, size: 96, color: ACCENT, characterSpacing: 200 }, 80),
   center('Say it. Spark it. Let it fade.', { italics: true, size: 28 }, 200),
   center('A multi-device messenger and campus social network in Java', { size: 26 }, 300),
-  rule(700),
+  rule(500),
   center('PROJECT REPORT', { bold: true, size: 28, characterSpacing: 60 }, 240),
   new Table({ width: { size: TEXT_W, type: WidthType.DXA }, columnWidths: CW,
     borders: { top: cline(6, ACCENT), bottom: cline(6, ACCENT), left: cline(4, RULE), right: cline(4, RULE), insideHorizontal: cline(4, RULE), insideVertical: cline(4, RULE) },
     rows: [new TableRow({ children: ['No.', 'Name of team member', 'Roll number'].map((x, i) => coverCell(x, i, true)) }),
       ...team.map(([n, id], k) => new TableRow({ children: [String(k + 1), n, id].map((x, i) => coverCell(x, i, false)) }))] }),
-  center('', {}, 400),
+  center('', {}, 300),
   center('Course: CS F213 Object Oriented Programming', { size: 24 }, 60),
   center('Semester: First Semester 2026-27', { size: 24 }, 60),
   center('Instructor: Prof. Mithun', { size: 24 }, 60),
-  center('Submission date: 3 December 2026', { size: 24, bold: true }, 0),
+  center('Submission date: 3 December 2026', { size: 24, bold: true }, 60),
+  center('Viva: Thursday, 10 December 2026', { size: 24 }, 240),
+  center('Live site: ember.pokedb.site     Source code: github.com/POKEDB10/Ember', { size: 22, color: ACCENT }, 0),
 ];
 
 // ---------- body ----------
