@@ -102,10 +102,7 @@ function table(headers, rows, widths, title) {
   ];
 }
 
-// ---------- cover (Ember colours: night brown, amber, ember orange) ----------
-const sans = (text, o = {}) => new TextRun({ text, font: SANS, ...o });
-const line = (children, o = {}) => new Paragraph({ children: Array.isArray(children) ? children : [children], ...o });
-const label = (text, before = 260) => line(sans(text, { size: 15, color: '6B6B6B', characterSpacing: 10 }), { spacing: { before, after: 40 } });
+// ---------- cover ----------
 const team = [
   ['Chaitanya Chowdary Kommareddi', '2025A7PS0132U'],
   ['Arif Rehman Fazil Rahman Sabeena', '2025A7PS0487U'],
@@ -114,39 +111,35 @@ const team = [
   ['Aman Anoop', '2025ADPS0247U'],
   ['Ashwin Sreekar Challa', '2025A7PS0455U'],
 ];
-const band = new Table({
-  width: { size: TEXT_W, type: WidthType.DXA }, columnWidths: [TEXT_W],
-  borders: { top: NONE, left: NONE, right: NONE, insideHorizontal: NONE, insideVertical: NONE,
-    bottom: { style: BorderStyle.SINGLE, size: 36, color: 'FF6A1A' } },
-  rows: [new TableRow({ children: [new TableCell({
-    width: { size: TEXT_W, type: WidthType.DXA }, shading: { type: ShadingType.CLEAR, fill: '1B1109', color: 'auto' },
-    borders: { top: NONE, left: NONE, right: NONE, bottom: { style: BorderStyle.SINGLE, size: 36, color: 'FF6A1A' } },
-    margins: { top: 620, bottom: 620, left: 560, right: 560 },
-    children: [
-      line(sans('BITS PILANI, DUBAI CAMPUS  ·  CS F213 OBJECT ORIENTED PROGRAMMING', { size: 16, bold: true, color: 'D9A066', characterSpacing: 10 }), { spacing: { after: 420 } }),
-      line(sans('Ember', { size: 80, bold: true, color: 'FFB347' }), { spacing: { after: 220 } }),
-      line(run('A chat app and campus feed written in Java. It runs in a browser, on a phone and as a Swing desktop app, all signed in to the same account.',
-        { size: 26, italics: true, color: 'EBD9C0' }), { spacing: { after: 0, line: 300 } }),
-    ] })] })],
-});
+
+const center = (text, o = {}, after = 120, before = 0) => new Paragraph({ alignment: AlignmentType.CENTER,
+  spacing: { before, after }, children: [run(text, o)] });
+const rule = (after = 200) => new Paragraph({ spacing: { after }, children: [],
+  border: { bottom: { style: BorderStyle.SINGLE, size: 6, color: ACCENT, space: 1 } }, indent: { left: 1800, right: 1800 } });
+const CW = [8, 56, 36].map((x) => Math.round(x * TEXT_W / 100));
+const cline = (size, color) => ({ style: BorderStyle.SINGLE, size, color });
+const coverCell = (text, i, head) => new TableCell({ width: { size: CW[i], type: WidthType.DXA }, verticalAlign: VerticalAlign.CENTER,
+  shading: head ? { type: ShadingType.CLEAR, fill: HEAD_FILL, color: 'auto' } : undefined,
+  margins: { top: 70, bottom: 70, left: 110, right: 110 },
+  children: [new Paragraph({ alignment: i === 0 ? AlignmentType.CENTER : AlignmentType.LEFT, children: [run(text, { bold: head })] })] });
 const cover = [
-  new Paragraph({ spacing: { before: 400, after: 0 }, children: [] }),
-  band,
-  line(sans('PROJECT REPORT  ·  FIRST SEMESTER 2026–27', { size: 18, bold: true, color: 'B5470F' }), { spacing: { before: 480, after: 80 } }),
-  label('SUBMITTED BY', 240),
-  new Table({ width: { size: TEXT_W, type: WidthType.DXA }, columnWidths: [Math.round(TEXT_W * 0.62), TEXT_W - Math.round(TEXT_W * 0.62)], borders: NOB,
-    rows: team.map(([n, id]) => new TableRow({ children: [n, id].map((t, i) => new TableCell({ borders: NOB, margins: { left: 0, right: 0, top: 0, bottom: 0 },
-      width: { size: i ? TEXT_W - Math.round(TEXT_W * 0.62) : Math.round(TEXT_W * 0.62), type: WidthType.DXA },
-      children: [line(sans(t, { size: 21, bold: i === 0, color: '1E1E1E' }), { spacing: { after: 70 } })] })) })) }),
-  label('SUBMITTED TO'),
-  line(sans('Prof. Mithun', { size: 24, bold: true, color: '1E1E1E' })),
-  label('DATE OF SUBMISSION'),
-  line(sans('3 December 2026', { size: 24, bold: true, color: '1E1E1E' })),
-  label('PROJECT LINKS'),
-  line([sans('Live site  ', { size: 19, color: '6B6B6B' }), sans('ember.pokedb.site', { size: 19, color: '1E1E1E' }),
-    sans('      Code  ', { size: 19, color: '6B6B6B' }), sans('github.com/POKEDB10/Ember', { size: 19, color: '1E1E1E' })]),
-  new Paragraph({ alignment: AlignmentType.RIGHT, spacing: { before: 200, after: 60 }, children: [image('docs/report/figures/bits-logo.png', 112, 120)] }),
-  line(sans('BITS Pilani, Dubai Campus, Dubai International Academic City, U.A.E.', { size: 15, color: '6B6B6B' })),
+  center('BITS PILANI, DUBAI CAMPUS', { bold: true, size: 28, characterSpacing: 40 }, 60),
+  center('CS F213  Object Oriented Programming', { size: 24 }, 900),
+  rule(300),
+  center('EMBER', { bold: true, size: 96, color: ACCENT, characterSpacing: 200 }, 80),
+  center('Say it. Spark it. Let it fade.', { italics: true, size: 28 }, 200),
+  center('A multi-device messenger and campus social network in Java', { size: 26 }, 300),
+  rule(700),
+  center('PROJECT REPORT', { bold: true, size: 28, characterSpacing: 60 }, 240),
+  new Table({ width: { size: TEXT_W, type: WidthType.DXA }, columnWidths: CW,
+    borders: { top: cline(6, ACCENT), bottom: cline(6, ACCENT), left: cline(4, RULE), right: cline(4, RULE), insideHorizontal: cline(4, RULE), insideVertical: cline(4, RULE) },
+    rows: [new TableRow({ children: ['No.', 'Name of team member', 'Roll number'].map((x, i) => coverCell(x, i, true)) }),
+      ...team.map(([n, id], k) => new TableRow({ children: [String(k + 1), n, id].map((x, i) => coverCell(x, i, false)) }))] }),
+  center('', {}, 400),
+  center('Course: CS F213 Object Oriented Programming', { size: 24 }, 60),
+  center('Semester: First Semester 2026-27', { size: 24 }, 60),
+  center('Instructor: Prof. Mithun', { size: 24 }, 60),
+  center('Submission date: 3 December 2026', { size: 24, bold: true }, 0),
 ];
 
 // ---------- body ----------
