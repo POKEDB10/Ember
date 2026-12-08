@@ -521,7 +521,9 @@ function ask({ title, text = '', fields = [], ok = 'OK', danger = false, validat
       const values = Object.fromEntries(inputs.map(({ f, el }) => [f.name, f.type === 'check' ? el.checked : f.type === 'password' ? el.value : el.value.trim()]));
       const missing = inputs.find(({ f, el }) => f.required && !el.value.trim());
       okBtn.disabled = true; updateResend();
+      if (resent && !missing) resent.textContent = 'Verifying code…';
       const problem = missing ? missing.f.label.toLowerCase() + ' is needed' : validate && await validate(values);
+      if (resent) resent.textContent = '';
       okBtn.disabled = false; updateResend();
       if (problem) {
         err.textContent = '⚠ ' + problem;
