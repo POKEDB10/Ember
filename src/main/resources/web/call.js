@@ -708,15 +708,17 @@ function applyLimits(c) {
 /** Camera ceiling: resolution from the track settings, frame rate measured (a soft ceiling). */
 async function probeCamera(c, ms = 1500) {
   const track = c.stream && c.stream.getVideoTracks()[0], video = $('callLocal');
-  if (!track) return;
+  if (call !== c || !track || track.readyState !== 'live') return;
   const settings = track.getSettings();
   let fps = settings.frameRate || 30;
   if (window.MediaStreamTrackProcessor) {
     // Counts frames the camera really delivers (works even when nothing is on screen).
-    const copy = track.clone(), reader = new MediaStreamTrackProcessor({ track: copy }).readable.getReader();
+    const copy = track.clone();
     let frames = 0, first = -1, last = -1;
-    const stop = setTimeout(() => reader.cancel().catch(() => {}), ms + 500);
+    let reader, stop;
     try {
+      reader = new MediaStreamTrackProcessor({ track: copy }).readable.getReader();
+      stop = setTimeout(() => reader.cancel().catch(() => {}), ms + 500);
       for (;;) {
         const { value, done } = await reader.read();
         if (done) break;
@@ -725,10 +727,12 @@ async function probeCamera(c, ms = 1500) {
         value.close();
         if ((last - first) / 1000 >= ms || call !== c) break;
       }
-    } catch { /* cancelled */ }
-    clearTimeout(stop);
-    reader.cancel().catch(() => {});
-    copy.stop();
+    } catch { /* Camera stopped or probe cancelled. */ }
+    finally {
+      clearTimeout(stop);
+      reader?.cancel().catch(() => {});
+      copy.stop();
+    }
     if (frames > 3 && last > first) fps = Math.min(fps, ((frames - 1) * 1e6) / (last - first));
   } else if (video.requestVideoFrameCallback) {
     let frames = 0, first = 0, last = 0;
@@ -743,6 +747,7 @@ async function probeCamera(c, ms = 1500) {
     });
     if (frames > 3 && last > first) fps = Math.min(fps, (frames - 1) * 1000 / (last - first));
   }
+  if (call !== c || track.readyState !== 'live') return;
   c.camera = { h: settings.height || video.videoHeight || CALL.H, w: settings.width || video.videoWidth || CALL.W, fps: Math.max(5, Math.round(fps)) };
   applyLimits(c);
 }
