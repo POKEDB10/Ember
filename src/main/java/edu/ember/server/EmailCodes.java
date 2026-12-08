@@ -18,12 +18,13 @@ import javax.crypto.spec.SecretKeySpec;
  * One-time email codes (sign-up, password reset, linking an email) and email hashing. The server
  * never stores an address: only HMAC-SHA256(pepper, address), enough to find an account by email
  * and to refuse duplicates. Codes live in memory for 10 minutes, allow 5 guesses, and one email
- * gets at most one email a minute per purpose.
+ * gets at most one email every 30 seconds per purpose.
  * @concept maps, records, cryptographic hashing, encapsulation
  */
 public final class EmailCodes {
     static final long CODE_TTL_MS = 10 * 60_000;
-    static final long RESEND_GAP_MS = 60_000;
+    static final int RESEND_GAP_SEC = 30;
+    private static final long RESEND_GAP_MS = RESEND_GAP_SEC * 1000L;
     static final int ATTEMPTS = 5;
     private static final Pattern EMAIL = Pattern.compile("[^@\\s]{1,64}@[^@\\s.]+(\\.[^@\\s.]+)+");
     private static final Base64.Encoder B64 = Base64.getUrlEncoder().withoutPadding();
@@ -60,12 +61,13 @@ public final class EmailCodes {
     }
 
     /** A fresh 6-digit code for this purpose and address; the previous one stops working. */
-    public String issue(String purpose, String normalizedEmail, long nowMs) throws RateLimitedException {
+    public synchronized String issue(String purpose, String normalizedEmail, long nowMs) throws RateLimitedException {
         String emailHash = hash(normalizedEmail);
         String key = purpose + "|" + emailHash;
         Long last = lastSent.get(key);
         if (last != null && nowMs - last < RESEND_GAP_MS) {
-            throw new RateLimitedException("Wait a minute before asking for another code");
+            long seconds = (last + RESEND_GAP_MS - nowMs + 999) / 1000;
+            throw new RateLimitedException("You can request another code in " + seconds + "s");
         }
         lastSent.put(key, nowMs);
         String code = String.format("%06d", random.nextInt(1_000_000));

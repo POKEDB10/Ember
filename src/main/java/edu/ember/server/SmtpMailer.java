@@ -8,6 +8,7 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.UUID;
 import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
@@ -42,6 +43,11 @@ public final class SmtpMailer implements Mailer {
 
     @Override
     public void send(String to, String subject, String body) throws IOException {
+        send(to, subject, body, null);
+    }
+
+    @Override
+    public void send(String to, String subject, String body, String html) throws IOException {
         for (String header : new String[] {to, subject, from}) {
             if (header.indexOf('\r') >= 0 || header.indexOf('\n') >= 0) {
                 throw new IOException("Line breaks are not allowed in mail headers");
@@ -79,15 +85,31 @@ public final class SmtpMailer implements Mailer {
                     .append("From: Ember <").append(from).append(">\r\n")
                     .append("To: <").append(to).append(">\r\n")
                     .append("Subject: ").append(subject).append("\r\n")
-                    .append("MIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n")
-                    .append("Content-Transfer-Encoding: 8bit\r\n\r\n");
-            for (String line : body.split("\r?\n", -1)) {
-                message.append(line.startsWith(".") ? "." : "").append(line).append("\r\n"); // dot-stuffing
-            }
+                    .append("MIME-Version: 1.0\r\n");
+            appendBody(message, body, html);
             session.command(message + ".", 250);
             session.command("QUIT", 221);
         } finally {
             socket.close();
+        }
+    }
+
+    private static void appendBody(StringBuilder message, String body, String html) {
+        String boundary = html == null ? null : "ember-" + UUID.randomUUID();
+        if (boundary != null) {
+            message.append("Content-Type: multipart/alternative; boundary=\"").append(boundary)
+                    .append("\"\r\n\r\n--").append(boundary).append("\r\n");
+        }
+        message.append("Content-Type: text/plain; charset=UTF-8\r\n")
+                .append("Content-Transfer-Encoding: 8bit\r\n\r\n");
+        for (String line : body.split("\r?\n", -1)) {
+            message.append(line.startsWith(".") ? "." : "").append(line).append("\r\n");
+        }
+        if (boundary != null) {
+            message.append("\r\n--").append(boundary).append("\r\nContent-Type: text/html; charset=UTF-8\r\n")
+                    .append("Content-Transfer-Encoding: base64\r\n\r\n")
+                    .append(Base64.getMimeEncoder().encodeToString(html.getBytes(StandardCharsets.UTF_8)))
+                    .append("\r\n--").append(boundary).append("--\r\n");
         }
     }
 

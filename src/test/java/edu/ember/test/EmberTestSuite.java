@@ -2051,17 +2051,17 @@ public final class EmberTestSuite {
         assertTrue(code.matches("\\d{6}"), "Code is not 6 digits");
         boolean throttled = false;
         try {
-            codes.issue("reset", email, 30_000);
+            codes.issue("reset", email, 29_999);
         } catch (edu.ember.common.exceptions.RateLimitedException expected) {
             throttled = true;
         }
-        assertTrue(throttled, "A second code within a minute was sent");
+        assertTrue(throttled, "A second code was sent before the 30-second cooldown ended");
         String other = String.format("%06d", (Integer.parseInt(code) + 1) % 1_000_000);
         assertTrue(!codes.verify("register", email, code, 1000), "A code worked for another purpose");
         assertTrue(!codes.verify("reset", email, other, 1000), "A wrong code was accepted");
         assertTrue(codes.verify("reset", email, code, 2000), "The right code was refused");
         assertTrue(!codes.verify("reset", email, code, 3000), "A code worked twice");
-        String fresh = codes.issue("reset", email, 70_000);
+        String fresh = codes.issue("reset", email, 30_000);
         String wrong = String.format("%06d", (Integer.parseInt(fresh) + 1) % 1_000_000);
         for (int guess = 0; guess < 5; guess++) {
             assertTrue(!codes.verify("reset", email, wrong, 71_000), "A wrong guess was accepted");
@@ -2118,12 +2118,21 @@ public final class EmberTestSuite {
             smtp.start();
             new edu.ember.server.SmtpMailer("127.0.0.1", fake.getLocalPort(), edu.ember.server.SmtpMailer.Security.NONE,
                     null, null, "ember@example.com").send("alice@example.com", "Your Ember code: 123456",
-                    "line one\n.starts with a dot\nend");
+                    "line one\n.starts with a dot\nend", "<p>Amber Ember code: <strong>123456</strong></p>");
             smtp.join(5000);
             assertTrue(heard.contains("MAIL FROM:<ember@example.com>") && heard.contains("RCPT TO:<alice@example.com>"),
                     "Envelope was wrong: " + heard);
             assertTrue(heard.contains("Subject: Your Ember code: 123456"), "Subject missing");
             assertTrue(heard.contains("..starts with a dot") && heard.contains("QUIT"), "Dot-stuffing or QUIT missing: " + heard);
+            assertTrue(heard.stream().anyMatch(line -> line.startsWith("Content-Type: multipart/alternative;")),
+                    "The styled email is missing a multipart header");
+            assertTrue(heard.contains("Content-Type: text/plain; charset=UTF-8"), "Plain-text fallback missing");
+            int html = heard.indexOf("Content-Type: text/html; charset=UTF-8");
+            assertTrue(html >= 0 && heard.get(html + 1).equals("Content-Transfer-Encoding: base64"),
+                    "The HTML part or its transfer encoding is missing");
+            String decoded = new String(java.util.Base64.getDecoder().decode(heard.get(html + 3)),
+                    java.nio.charset.StandardCharsets.UTF_8);
+            assertEquals("<p>Amber Ember code: <strong>123456</strong></p>", decoded, "The HTML part changed");
         }
         boolean injected = false;
         try {
@@ -2154,16 +2163,29 @@ public final class EmberTestSuite {
                 new SecurityAuditLogger(temporary.resolve("audit.json")), temporary.resolve("media"),
                 86_400, java.util.Set.of(), "127.0.0.1");
         java.util.concurrent.BlockingQueue<String[]> mails = new java.util.concurrent.LinkedBlockingQueue<>();
-        server.setMailer((to, subject, body) -> mails.add(new String[] {to, subject, body}));
+        server.setMailer(new edu.ember.server.Mailer() {
+            @Override public void send(String to, String subject, String body) {
+                send(to, subject, body, null);
+            }
+
+            @Override public void send(String to, String subject, String body, String html) {
+                mails.add(new String[] {to, subject, body, html});
+            }
+        });
         try {
             server.start();
             int port = server.startHttp(0);
             try (java.net.Socket a = webSocket(port); java.net.Socket b = webSocket(port)) {
-                assertEquals(WireOpcodes.EVT_EMAIL, wsAsk(a, WireOpcodes.CMD_EMAIL_CODE, 1,
-                        Map.of("purpose", "register", "email", "Alice@Example.com")).opcode(), "No reply to a code request");
+                WireFrame sent = wsAsk(a, WireOpcodes.CMD_EMAIL_CODE, 1,
+                        Map.of("purpose", "register", "email", "Alice@Example.com"));
+                assertEquals(WireOpcodes.EVT_EMAIL, sent.opcode(), "No reply to a code request");
+                assertEquals("30", fieldsOf(sent).get("resendInSec"), "The client's resend wait does not match the server");
                 String[] mail = mails.poll(5, TimeUnit.SECONDS);
                 assertTrue(mail != null && mail[0].equals("alice@example.com"), "No sign-up code was emailed");
                 String code = codeIn(mail);
+                assertTrue(mail[2].contains(code) && mail[3] != null
+                                && mail[3].contains(code) && mail[3].contains("EMBER.EXE") && mail[3].contains("#ff6a1a"),
+                        "The signup code must appear in both the plain and amber email versions");
                 String wrong = String.format("%06d", (Integer.parseInt(code) + 1) % 1_000_000);
                 var refused = fieldsOf(wsAsk(a, WireOpcodes.CMD_AUTH_REGISTER, 2, Map.of("user", "alice",
                         "pass", "alice-pass-42", "displayName", "Alice", "email", "alice@example.com", "code", wrong)));

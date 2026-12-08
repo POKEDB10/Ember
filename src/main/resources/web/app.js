@@ -454,7 +454,7 @@ function mediaNode(p, onOpen) {
  * A themed modal form. fields: [{ name, label, value, max, multiline, placeholder, type: 'text' | 'check', required }].
  * Resolves with { name: value } or null when cancelled. validate(values) may return an error message.
  */
-function ask({ title, text = '', fields = [], ok = 'OK', danger = false, validate = null }) {
+function ask({ title, text = '', fields = [], ok = 'OK', danger = false, validate = null, resend = null }) {
   return new Promise((resolve) => {
     const err = h('p', { class: 'sheet-err', role: 'alert' });
     const inputs = fields.map((f) => {
@@ -475,25 +475,61 @@ function ask({ title, text = '', fields = [], ok = 'OK', danger = false, validat
     });
     const cancel = h('button', { type: 'button', class: 'ghost' }, 'CANCEL');
     const okBtn = h('button', { type: 'submit', class: danger ? 'danger' : 'primary' }, ok);
+    const resendBtn = resend && h('button', { type: 'button', class: 'ghost' });
+    const resent = resend && h('span', { class: 'dim small', role: 'status' });
     const form = h('form', { class: 'sheet-body' }, text ? h('p', { class: 'sheet-text' }, text) : null,
-      ...inputs.map((i) => i.node), err, h('div', { class: 'sheet-actions' }, cancel, okBtn));
+      ...inputs.map((i) => i.node), err, resendBtn && h('div', { class: 'row gap' }, resendBtn, resent),
+      h('div', { class: 'sheet-actions' }, cancel, okBtn));
     const dlg = h('dialog', { class: 'window sheet', 'aria-label': title },
       h('header', { class: 'titlebar' }, h('span', {}, '▣ ' + title), h('button', { type: 'button', class: 'icon', 'aria-label': 'Close', onclick: () => finish(null) }, '×')), form);
-    let done = false;
-    const finish = (value) => { if (done) return; done = true; dlg.close(); dlg.remove(); resolve(value); };
+    let done = false, sending = false, resendAt = Date.now() + (resend?.waitMs || 0);
+    const updateResend = () => {
+      if (!resendBtn) return;
+      const seconds = Math.max(0, Math.ceil((resendAt - Date.now()) / 1000));
+      resendBtn.disabled = sending || okBtn.disabled || seconds > 0;
+      resendBtn.textContent = sending ? 'SENDING…' : seconds ? 'RESEND IN ' + seconds + 's' : 'RESEND CODE';
+    };
+    const resendTimer = resendBtn && setInterval(updateResend, 250);
+    updateResend();
+    const finish = (value) => {
+      if (done || (resend && value === null && (sending || okBtn.disabled))) return;
+      done = true;
+      clearInterval(resendTimer);
+      dlg.close(); dlg.remove(); resolve(value);
+    };
+    if (resendBtn) resendBtn.onclick = async () => {
+      sending = true; resent.textContent = ''; updateResend();
+      try {
+        const waitMs = await resend.send();
+        resendAt = Date.now() + waitMs;
+        const code = inputs[0].el;
+        code.value = ''; code.dispatchEvent(new Event('input')); code.focus();
+        resent.textContent = 'New code sent.';
+      } catch (x) {
+        err.textContent = '⚠ ' + x.message;
+      } finally {
+        sending = false; updateResend();
+      }
+    };
     cancel.onclick = () => finish(null);
     dlg.addEventListener('cancel', (e) => { e.preventDefault(); finish(null); });
     dlg.addEventListener('click', (e) => { if (e.target === dlg) finish(null); });
     form.onsubmit = async (e) => {
       e.preventDefault();
-      if (okBtn.disabled) return;
+      if (okBtn.disabled || sending) return;
       // Passwords are taken exactly as typed; everything else is trimmed.
       const values = Object.fromEntries(inputs.map(({ f, el }) => [f.name, f.type === 'check' ? el.checked : f.type === 'password' ? el.value : el.value.trim()]));
       const missing = inputs.find(({ f, el }) => f.required && !el.value.trim());
-      okBtn.disabled = true;
+      okBtn.disabled = true; updateResend();
       const problem = missing ? missing.f.label.toLowerCase() + ' is needed' : validate && await validate(values);
-      okBtn.disabled = false;
-      if (problem) { err.textContent = '⚠ ' + problem; (missing ? missing.el : inputs[0] && inputs[0].el)?.focus(); return; }
+      okBtn.disabled = false; updateResend();
+      if (problem) {
+        err.textContent = '⚠ ' + problem;
+        const field = missing ? missing.el : inputs[0]?.el;
+        field?.focus();
+        if (field?.autocomplete === 'one-time-code') field.select();
+        return;
+      }
       finish(values);
     };
     document.body.append(dlg);
@@ -1234,9 +1270,11 @@ async function linkEmail() {
       { name: 'pass', label: 'YOUR PASSWORD', type: 'password', autocomplete: 'current-password', max: 128, required: true }] });
   if (!a) return;
   try {
-    const code = await emailCode('link', a.email, 'CHECK YOUR EMAIL', 'CONFIRM');
-    if (!code) return;
-    await request(OP.EMAIL_LINK, { email: a.email, code, pass: a.pass });
+    const confirmed = await emailCode('link', a.email, {
+      ok: 'CONFIRM',
+      verify: ({ code }) => request(OP.EMAIL_LINK, { email: a.email, code, pass: a.pass })
+    });
+    if (!confirmed) return;
     S.emailLinked = true; renderMe(); toast('✉ email linked');
   } catch (x) { toast('⚠ ' + x.message); }
 }
@@ -1332,13 +1370,29 @@ const linkUp = () => new Promise((resolve) => { if (S.ws && S.ws.readyState === 
 const CODE_FIELD = { name: 'code', label: '6-DIGIT CODE', max: 6, required: true, inputMode: 'numeric', autocomplete: 'one-time-code', placeholder: '123456' };
 const codeRule = (x) => (/^\d{6}$/.test(x.code) ? null : 'the code is 6 digits');
 
-/** Emails a code and asks for it. Resolves with the code, or null when cancelled. */
-async function emailCode(purpose, email, title, ok) {
-  await linkUp();
-  await request(OP.EMAIL_CODE, { purpose, email });
-  const v = await ask({ title, ok, fields: [CODE_FIELD], validate: codeRule,
-    text: 'A code is on its way to ' + email + '. It works once, for 10 minutes. No email? Check spam, or wait a minute and try again.' });
-  return v && v.code;
+/** Keeps the prompt open until the server accepts the code. */
+async function emailCode(purpose, email, { title = 'CHECK YOUR EMAIL', ok, fields = [CODE_FIELD], text, verify }) {
+  const sendCode = async () => {
+    await linkUp();
+    const reply = await request(OP.EMAIL_CODE, { purpose, email });
+    return (Number(reply.resendInSec) || 30) * 1000;
+  };
+  const waitMs = await sendCode();
+  return ask({ title, ok, fields, resend: { waitMs, send: sendCode },
+    text: text || ('A code is on its way to ' + email + '. It works once, for 10 minutes. Check spam if you don’t see it.'),
+    validate: async (values) => {
+      const problem = codeRule(values);
+      if (problem) return problem;
+      try { await linkUp(); await verify(values); return null; }
+      catch (err) { return err.message === 'offline' ? 'cannot reach the server' : err.message; }
+    }
+  });
+}
+
+async function verifyAuth(op, fields) {
+  S.pendingPass = fields.pass;
+  try { await request(op, fields); }
+  catch (err) { S.pendingPass = null; throw err; }
 }
 
 $('loginForm').onsubmit = async (e) => {
@@ -1346,38 +1400,40 @@ $('loginForm').onsubmit = async (e) => {
   $('loginError').textContent = ''; $('loginBtn').disabled = true;
   const user = $('user').value.trim(), pass = $('pass').value;
   try {
-    let extra = {};
     if (registering) {
       if (USERNAME_RULE(user.toLowerCase())) throw new Error(USERNAME_RULE(user.toLowerCase()));
       const email = $('email').value.trim();
-      const code = await emailCode('register', email, 'CHECK YOUR EMAIL', 'CREATE ACCOUNT');
-      if (!code) { $('loginBtn').disabled = false; return; }
-      extra = { email, code };
-    } else if (!user.includes('@') && await restoreCache(user.toLowerCase())) {
+      const displayName = $('displayName').value.trim() || user;
+      const confirmed = await emailCode('register', email, { ok: 'CREATE ACCOUNT',
+        verify: ({ code }) => verifyAuth(OP.REGISTER, { user, pass, calls: '1', displayName, email, code }) });
+      if (confirmed) $('pass').value = '';
+      return;
+    }
+    if (!user.includes('@') && await restoreCache(user.toLowerCase())) {
       S.synced = true; // a returning user's saved chats load now; the server then sends only what changed
     }
     await linkUp();
     S.pendingPass = pass;
-    S.pendingAuth = registering
-      ? send(OP.REGISTER, { user, pass, calls: '1', displayName: $('displayName').value.trim() || user, ...extra })
-      : send(OP.LOGIN, { user, pass, calls: '1', ...syncFields() });
+    S.pendingAuth = send(OP.LOGIN, { user, pass, calls: '1', ...syncFields() });
     $('pass').value = '';
   } catch (err) { $('loginError').textContent = err.message === 'offline' ? 'cannot reach the server' : err.message; }
-  $('loginBtn').disabled = false;
+  finally { $('loginBtn').disabled = false; }
 };
 $('forgotBtn').onclick = async () => {
   $('loginError').textContent = '';
   const a = await ask({ title: 'RESET PASSWORD', ok: 'SEND CODE', text: 'Enter the email on your account and we will send you a code.',
     fields: [{ name: 'email', label: 'EMAIL', type: 'email', autocomplete: 'email', max: 254, required: true }] });
   if (!a) return;
-  try { await linkUp(); await request(OP.EMAIL_CODE, { purpose: 'reset', email: a.email }); } catch (err) { $('loginError').textContent = err.message; return; }
-  const b = await ask({ title: 'NEW PASSWORD', ok: 'SET PASSWORD',
-    text: 'If ' + a.email + ' belongs to an account, a code is on its way. Your chats stay; messages from before the reset stay readable on devices that were already signed in.',
-    fields: [CODE_FIELD, { name: 'pass', label: 'NEW PASSWORD (8+ CHARACTERS)', type: 'password', autocomplete: 'new-password', max: 128, required: true }],
-    validate: (x) => codeRule(x) || (x.pass.length < 8 ? 'the password needs at least 8 characters' : null) });
-  if (!b) return;
-  S.pendingPass = b.pass;
-  S.pendingAuth = send(OP.PASSWORD_RESET, { email: a.email, code: b.code, pass: b.pass, calls: '1' });
+  try {
+    await emailCode('reset', a.email, { title: 'NEW PASSWORD', ok: 'SET PASSWORD',
+      text: 'If ' + a.email + ' belongs to an account, a code is on its way. Your chats stay. Messages from before the reset stay readable on devices that were already signed in.',
+      fields: [CODE_FIELD, { name: 'pass', label: 'NEW PASSWORD (8+ CHARACTERS)', type: 'password', autocomplete: 'new-password', max: 128, required: true }],
+      verify: ({ code, pass }) => {
+        if (pass.length < 8) throw new Error('the password needs at least 8 characters');
+        return verifyAuth(OP.PASSWORD_RESET, { email: a.email, code, pass, calls: '1' });
+      }
+    });
+  } catch (err) { $('loginError').textContent = err.message; }
 };
 $('composer').onsubmit = (e) => { e.preventDefault(); sendCurrent(); };
 $('input').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendCurrent(); } };

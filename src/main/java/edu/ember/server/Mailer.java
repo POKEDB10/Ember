@@ -3,13 +3,17 @@ package edu.ember.server;
 import java.io.IOException;
 
 /**
- * Sends one plain-text email. The server uses {@link SmtpMailer} when SMTP is configured; without
+ * Sends one email. The server uses {@link SmtpMailer} when SMTP is configured; without
  * it, codes are printed on the server console (for running locally), and tests plug in their own.
  * @concept interfaces, Strategy pattern, lambdas
  */
 @FunctionalInterface
 public interface Mailer {
     void send(String to, String subject, String body) throws IOException;
+
+    default void send(String to, String subject, String body, String html) throws IOException {
+        send(to, subject, body);
+    }
 
     /** No SMTP configured: shows the message on the server console, with the address masked. */
     static Mailer console() {

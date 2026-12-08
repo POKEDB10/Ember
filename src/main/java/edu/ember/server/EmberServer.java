@@ -794,26 +794,31 @@ public final class EmberServer implements AutoCloseable {
             String code = emailCodes.issue(purpose, email, System.currentTimeMillis());
             String subject;
             String body;
+            String html;
             if (purpose.equals("reset") && owner == null) {
                 subject = null;
                 body = null;
+                html = null;
             } else if (owner != null && !purpose.equals("reset") && !owner.equals(userId)) {
                 subject = "Your Ember account";
                 body = "Someone (maybe you) tried to use this email for a new Ember account, but it already "
                         + "belongs to @" + owner + ".\n\nForgot the password? Choose \"Forgot password\" on the "
                         + "sign-in screen. If this was not you, you can ignore this email.";
+                html = null;
             } else {
+                String label = purpose.equals("reset") ? "password reset" : purpose.equals("link")
+                        ? "email confirmation" : "sign-up";
                 subject = "Your Ember code: " + code;
-                body = "Your Ember " + (purpose.equals("reset") ? "password reset" : purpose.equals("link")
-                        ? "email confirmation" : "sign-up") + " code is\n\n    " + code + "\n\nIt works once, "
+                body = "Your Ember " + label + " code is\n\n    " + code + "\n\nIt works once, "
                         + "for 10 minutes. Nobody from Ember will ever ask you for it.";
+                html = codeEmail(label, code);
             }
             if (subject != null) {
                 String to = email;
                 Mailer current = mailer;
                 mailSender.execute(() -> {
                     try {
-                        current.send(to, subject, body);
+                        current.send(to, subject, body, html);
                     } catch (IOException | RuntimeException failure) {
                         java.util.logging.Logger.getLogger(EmberServer.class.getName())
                                 .log(Level.WARNING, "An email could not be sent: " + failure.getMessage());
@@ -821,7 +826,28 @@ public final class EmberServer implements AutoCloseable {
                 });
             }
             send(edu.ember.common.protocol.FrameFactory.event(edu.ember.common.protocol.WireOpcodes.EVT_EMAIL,
-                    frame.correlationId(), java.util.Map.of("sent", "true")));
+                    frame.correlationId(), java.util.Map.of("sent", "true", "resendInSec",
+                            Integer.toString(EmailCodes.RESEND_GAP_SEC))));
+        }
+
+        private static String codeEmail(String label, String code) {
+            return """
+                    <!doctype html>
+                    <html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+                    <body style="margin:0;background:#120b06;color:#ffb347;font-family:Consolas,'Courier New',monospace">
+                    <table role="presentation" width="100%%" cellspacing="0" cellpadding="0" bgcolor="#120b06">
+                    <tr><td align="center" style="padding:24px 12px">
+                      <table role="presentation" width="100%%" cellspacing="0" cellpadding="0" bgcolor="#1b1109" style="max-width:480px;border:2px solid #6b4420;box-shadow:5px 5px #6b4420">
+                        <tr><td bgcolor="#ff6a1a" style="padding:9px 18px;color:#120b06;font-size:15px;font-weight:bold">&#9632; EMBER.EXE</td></tr>
+                        <tr><td style="padding:24px;color:#ffb347">
+                          <h1 style="margin:0 0 12px;font-size:22px;line-height:1.25">Your %s code</h1>
+                          <p style="margin:0 0 18px;font-size:14px;line-height:1.5">Enter this code in Ember to continue.</p>
+                          <p style="margin:0 0 18px;padding:12px 8px;text-align:center;background:#28190c;border:2px solid #6b4420;color:#ffb347;font-size:36px;font-weight:bold;letter-spacing:5px">%s</p>
+                          <p style="margin:0;font-size:13px;line-height:1.55;color:#e2ac73">Expires in 10 minutes and works once. Keep it private.</p>
+                        </td></tr>
+                      </table>
+                    </td></tr></table></body></html>
+                    """.formatted(label, code);
         }
 
         /** Email + code + new password: sets it, signs out every other device, and signs in here. */
