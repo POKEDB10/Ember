@@ -378,6 +378,10 @@ public final class ClientController implements AutoCloseable {
                 Map.of("pollId", pollId, "option", Integer.toString(option)));
     }
 
+    public void closePoll(String pollId) {
+        sendCommand(WireOpcodes.CMD_POLL_CLOSE, Map.of("pollId", pollId));
+    }
+
     public void requestAdminData() {
         sendCommand(WireOpcodes.CMD_ADMIN_ACTION, Map.of("action", "REPORTS"));
     }
@@ -756,8 +760,9 @@ public final class ClientController implements AutoCloseable {
                 }
             }
             PollData poll = new PollData(fields.get("pollId"), fields.get("groupId"),
-                    fields.get("question"), options, members);
+                    fields.get("question"), options, members, fields.getOrDefault("creator", ""));
             votes.forEach(poll::vote);
+            if (Boolean.parseBoolean(fields.get("closed"))) { poll.close(); }
             model.setPoll(poll);
         } else if (frame.opcode() == WireOpcodes.EVT_ADMIN_DATA) {
             int reportCount = Integer.parseInt(fields.getOrDefault("report.n", "0"));

@@ -66,6 +66,7 @@ public final class WalStorageEngine implements StorageEngine {
     private static final byte POST_DELETE = 23;
     private static final byte STORY_DELETE = 24;
     private static final byte USER_UPDATE = 25;
+    private static final byte POLL_CLOSE = 26;
     private final Path walPath;
     private final Path snapshotPath;
     private final boolean strictDurability;
@@ -336,6 +337,7 @@ public final class WalStorageEngine implements StorageEngine {
         Map<String, String> fields = new HashMap<>();
         fields.put("pollId", poll.pollId()); fields.put("groupId", poll.groupId());
         fields.put("question", poll.question());
+        if (!poll.creatorUserId().isEmpty()) { fields.put("creator", poll.creatorUserId()); }
         fields.put("option.n", Integer.toString(poll.options().size()));
         fields.put("member.n", Integer.toString(poll.memberIds().size()));
         for (int index = 0; index < poll.options().size(); index++) {
@@ -355,16 +357,24 @@ public final class WalStorageEngine implements StorageEngine {
         return state.pollsForGroup(groupId);
     }
 
-    @Override public synchronized void votePoll(String pollId, String userId, int optionIndex)
+    @Override public synchronized boolean votePoll(String pollId, String userId, int optionIndex)
             throws IOException {
         PollData poll = state.findPoll(pollId).orElseThrow(() -> new IOException("Poll not found"));
+        if (poll.closed()) { return false; }
         if (!poll.memberIds().contains(userId) || optionIndex < 0
                 || optionIndex >= poll.options().size()) {
             throw new IOException("Poll vote is invalid");
         }
         appendRecord(POLL_VOTE, Map.of("pollId", pollId, "userId", userId,
                 "option", Integer.toString(optionIndex)));
-        state.votePoll(pollId, userId, optionIndex);
+        return state.votePoll(pollId, userId, optionIndex);
+    }
+
+    @Override public synchronized void closePoll(String pollId) throws IOException {
+        PollData poll = state.findPoll(pollId).orElseThrow(() -> new IOException("Poll not found"));
+        if (poll.closed()) { return; }
+        appendRecord(POLL_CLOSE, Map.of("pollId", pollId));
+        state.closePoll(pollId);
     }
 
     @Override public synchronized java.util.Set<String> contactsOf(String userId) throws IOException {
@@ -732,10 +742,12 @@ public final class WalStorageEngine implements StorageEngine {
                 members.add(fields.get("member." + index));
             }
             state.savePoll(new PollData(fields.get("pollId"), fields.get("groupId"),
-                    fields.get("question"), options, members));
+                    fields.get("question"), options, members, fields.getOrDefault("creator", "")));
         } else if (record.type() == POLL_VOTE) {
             state.votePoll(fields.get("pollId"), fields.get("userId"),
                     Integer.parseInt(fields.get("option")));
+        } else if (record.type() == POLL_CLOSE) {
+            state.closePoll(fields.get("pollId"));
         } else if (record.type() == PUSH_SUBSCRIPTION) {
             state.savePushSubscription(new edu.ember.common.model.PushSubscription(fields.get("userId"),
                     fields.get("endpoint"), fields.get("p256dh"), fields.get("auth")),

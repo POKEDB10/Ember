@@ -295,18 +295,33 @@ public final class ConversationPanel extends JPanel implements ClientModelListen
             transcript.add(Box.createVerticalStrut(3));
         }
         if (conversationId != null && conversationId.startsWith("grp:")) {
-            for (edu.ember.common.model.PollData poll : controller.model()
-                    .polls(conversationId.substring(4))) {
+            String groupId = conversationId.substring(4);
+            var group = controller.model().groupDetails(groupId);
+            String userId = controller.model().userId();
+            for (var poll : controller.model().polls(groupId)) {
                 JPanel pollPanel = new JPanel(new java.awt.BorderLayout(4, 4));
-                pollPanel.setBorder(javax.swing.BorderFactory.createTitledBorder(poll.question()));
+                pollPanel.setBorder(javax.swing.BorderFactory.createTitledBorder(
+                        poll.question() + (poll.closed() ? " (Closed)" : "")));
                 JPanel options = new JPanel(new FlowLayout(FlowLayout.LEADING));
                 java.util.List<Integer> totals = poll.totals();
                 for (int index = 0; index < poll.options().size(); index++) {
                     final int option = index;
                     javax.swing.JButton vote = new javax.swing.JButton(poll.options().get(index)
                             + " · " + totals.get(index));
+                    vote.setEnabled(!poll.closed());
                     vote.addActionListener(event -> controller.votePoll(poll.pollId(), option));
                     options.add(vote);
+                }
+                if (!poll.closed() && group != null && poll.canClose(userId, group.roleOf(userId))) {
+                    javax.swing.JButton close = new javax.swing.JButton("Close poll");
+                    close.addActionListener(event -> {
+                        if (javax.swing.JOptionPane.showConfirmDialog(this,
+                                "End voting and keep the current results?", "Close poll",
+                                javax.swing.JOptionPane.OK_CANCEL_OPTION) == javax.swing.JOptionPane.OK_OPTION) {
+                            controller.closePoll(poll.pollId());
+                        }
+                    });
+                    options.add(close);
                 }
                 pollPanel.add(options, BorderLayout.CENTER);
                 pollPanel.setMaximumSize(new java.awt.Dimension(Integer.MAX_VALUE, 90));

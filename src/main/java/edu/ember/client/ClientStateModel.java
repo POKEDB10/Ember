@@ -110,6 +110,8 @@ public final class ClientStateModel {
     }
 
     synchronized void setPoll(PollData poll) {
+        PollData previous = polls.get(poll.pollId());
+        if (previous != null && previous.closed() && !poll.closed()) { return; }
         polls.put(poll.pollId(), poll);
         fire("POLL_UPDATE", null);
     }

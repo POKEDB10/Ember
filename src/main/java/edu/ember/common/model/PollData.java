@@ -10,10 +10,17 @@ public final class PollData {
     private final String question;
     private final List<String> options;
     private final List<String> memberIds;
+    private final String creatorUserId;
     private final int[][] voteMatrix;
+    private boolean closed;
 
     public PollData(String pollId, String groupId, String question, List<String> options,
             List<String> memberIds) {
+        this(pollId, groupId, question, options, memberIds, "");
+    }
+
+    public PollData(String pollId, String groupId, String question, List<String> options,
+            List<String> memberIds, String creatorUserId) {
         if (options.size() < 2 || options.size() > 6 || memberIds.isEmpty()) {
             throw new IllegalArgumentException("Poll requires 2–6 options and group members");
         }
@@ -22,6 +29,7 @@ public final class PollData {
         this.question = question;
         this.options = List.copyOf(options);
         this.memberIds = List.copyOf(memberIds);
+        this.creatorUserId = creatorUserId;
         voteMatrix = new int[memberIds.size()][options.size()];
     }
 
@@ -30,6 +38,14 @@ public final class PollData {
     public String question() { return question; }
     public List<String> options() { return options; }
     public List<String> memberIds() { return memberIds; }
+    public String creatorUserId() { return creatorUserId; }
+    public synchronized boolean closed() { return closed; }
+    public synchronized void close() { closed = true; }
+
+    public boolean canClose(String userId, UserRole role) {
+        return role != null && (role == UserRole.MODERATOR || creatorUserId.equals(userId));
+    }
+
     public synchronized int[][] voteMatrix() {
         int[][] copy = new int[voteMatrix.length][];
         for (int row = 0; row < voteMatrix.length; row++) { copy[row] = voteMatrix[row].clone(); }
@@ -37,6 +53,9 @@ public final class PollData {
     }
 
     public synchronized void vote(String userId, int optionIndex) {
+        if (closed) {
+            throw new IllegalStateException("Poll is closed");
+        }
         int row = memberIds.indexOf(userId);
         if (row < 0 || optionIndex < 0 || optionIndex >= options.size()) {
             throw new IllegalArgumentException("Poll vote is not valid for this member");

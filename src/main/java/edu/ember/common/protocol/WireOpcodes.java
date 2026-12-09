@@ -19,6 +19,7 @@ public final class WireOpcodes {
     public static final int CMD_POLL_VOTE = 0x19;
     public static final int CMD_SYNC_PULL = 0x1A;
     public static final int CMD_HISTORY_PULL = 0x1B;
+    public static final int CMD_POLL_CLOSE = 0x1C;
     public static final int CMD_GROUP_CREATE = 0x20;
     public static final int CMD_GROUP_MEMBER = 0x21;
     public static final int CMD_USER_SEARCH = 0x22;

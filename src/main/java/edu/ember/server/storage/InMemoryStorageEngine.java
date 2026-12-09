@@ -268,15 +268,23 @@ public final class InMemoryStorageEngine implements StorageEngine {
         return polls.values().stream().filter(poll -> poll.groupId().equals(groupId)).toList();
     }
 
-    @Override public synchronized void votePoll(String pollId, String userId, int optionIndex)
+    @Override public synchronized boolean votePoll(String pollId, String userId, int optionIndex)
             throws IOException {
         PollData poll = polls.get(pollId);
         if (poll == null) { throw new IOException("Poll not found"); }
+        if (poll.closed()) { return false; }
         try {
             poll.vote(userId, optionIndex);
+            return true;
         } catch (IllegalArgumentException exception) {
             throw new IOException("Poll vote is invalid", exception);
         }
+    }
+
+    @Override public synchronized void closePoll(String pollId) throws IOException {
+        PollData poll = polls.get(pollId);
+        if (poll == null) { throw new IOException("Poll not found"); }
+        poll.close();
     }
 
     @Override public synchronized void saveMedia(MediaAsset asset) { media.put(asset.mediaId(), asset); }

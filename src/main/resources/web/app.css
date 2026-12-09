@@ -125,8 +125,9 @@ input:focus, textarea:focus, button:focus-visible { outline: 2px dashed var(--ac
 
 .polls { display: flex; flex-direction: column; gap: 8px; padding: 0 12px; }
 .polls:not(:empty) { padding: 10px 12px; border-bottom: 2px dashed var(--line); max-height: 35vh; overflow-y: auto; }
-.poll .q { margin-bottom: 4px; }
+.poll .q { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; margin-bottom: 4px; }
 .poll .opt { position: relative; display: flex; justify-content: space-between; width: 100%; margin-top: 4px; box-shadow: none; text-transform: none; overflow: hidden; }
+.poll .opt:disabled { opacity: 1; }
 .poll .opt .bar { position: absolute; inset: 0 auto 0 0; background: var(--mine); }
 .poll .opt .lbl, .poll .opt .n { position: relative; }
 .poll .opt.chosen { border-color: var(--accent); }

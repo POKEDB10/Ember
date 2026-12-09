@@ -7,7 +7,7 @@
 const OP = {
   REGISTER: 0x01, LOGIN: 0x02, RESUME: 0x03, LOGOUT: 0x04, PING: 0x05,
   SEND: 0x10, RECEIPT: 0x11, REACT: 0x12, EDIT: 0x13, DELETE: 0x14, PIN: 0x15, STAR: 0x16, TYPING: 0x17,
-  POLL_CREATE: 0x18, POLL_VOTE: 0x19, GROUP_CREATE: 0x20, GROUP_MEMBER: 0x21, GROUP_INFO: 0x23,
+  POLL_CREATE: 0x18, POLL_VOTE: 0x19, POLL_CLOSE: 0x1C, GROUP_CREATE: 0x20, GROUP_MEMBER: 0x21, GROUP_INFO: 0x23,
   STATUS_SET: 0x24, PUSH_SUBSCRIBE: 0x25, CALL: 0x26, CALL_MEDIA: 0x27, DEVICE_KEY: 0x28, KEYS_GET: 0x29,
   PROFILE_UPDATE: 0x30, FOLLOW: 0x31, MEDIA_UPLOAD: 0x32, POST_CREATE: 0x33, POST_INTERACT: 0x34,
   STORY_CREATE: 0x35, STORY_VIEW: 0x36, BLOCK: 0x37, REPORT: 0x38, FEED_PULL: 0x3A, PROFILE_GET: 0x3B,
@@ -59,6 +59,7 @@ const S = {
   active: null, view: 'chat', viewArg: null, replyTo: null, ttl: 0, window: 150,
   retry: 0, pendingAuth: 0, typingSent: 0, typingTimers: new Map(), myReacts: new Map(),
   waiting: new Map(), profiles: new Map(), asked: new Set(), polls: new Map(), media: new Map(),
+  hiddenPolls: new Set(),
   stories: [], query: '', starredOnly: false, expanded: new Set(), pinIndex: 0,
   notify: store.get('ember.notify') === '1', vapidKey: null,
   myStatus: store.get('ember.status') || 'online', lastActive: Date.now(), pending: [],
@@ -83,6 +84,10 @@ function h(tag, props = {}, ...kids) {
   for (const kid of kids) if (kid != null && kid !== false) el.append(kid);
   return el;
 }
+
+const pollToggle = h('button', { type: 'button', class: 'pinbar', hidden: true,
+  'aria-controls': 'polls', 'aria-expanded': 'true' }, 'Hide polls');
+$('polls').before(pollToggle);
 
 function toast(text) {
   const t = $('toast');
@@ -226,10 +231,13 @@ function handle({ op, corr, f }) {
       const members = Array.from({ length: +f['member.n'] }, (_, i) => f['member.' + i]);
       if (members.length !== c.members?.length || members.some((member) => !c.members.includes(member))) e2e.keys.delete(c.id);
       c.members = members;
+      c.myRole = f['role.' + members.indexOf(S.me)];
       renderSoon(); saveSoon();
       break;
     }
-    case OP.POLL_UPDATE: S.polls.set(f.pollId, f); renderSoon(); break;
+    case OP.POLL_UPDATE:
+      if (S.polls.get(f.pollId)?.closed === 'true' && f.closed !== 'true') break;
+      S.polls.set(f.pollId, f); renderSoon(); break;
     case OP.PROFILE_DATA:
       if (f.userId && f.displayName != null) S.profiles.set(f.userId, f);
       if (f.userId === S.me && f['pending.n'] != null) setPending(f);
@@ -266,6 +274,8 @@ function onAuth(f) {
   S.pendingPass = null;
   store.set('ember.token', f.token); store.set('ember.user', f.userId);
   showApp(); setStatus('syncing…');
+  for (const c of S.convs.values()) c.infoAsked = false;
+  if (S.active?.startsWith('grp:')) conv(S.active);
   // The server remembers a status set on another device; otherwise restore this device's choice.
   if (f.status && f.status !== 'online' && f.status !== 'idle') setMyStatus(f.status, false);
   else if (S.myStatus !== 'online') send(OP.STATUS_SET, { status: S.myStatus });
@@ -874,7 +884,7 @@ function renderHeader() {
   $('pollBtn').hidden = $('addMember').hidden = !group;
   $('callBtn').hidden = $('videoBtn').hidden = !c; // direct and group calls
   $('composer').hidden = !c;
-  if (!c) { $('searchBar').hidden = true; $('pinBar').hidden = true; $('polls').replaceChildren(); $('typing').textContent = ''; $('replyBar').hidden = true; }
+  if (!c) { $('searchBar').hidden = true; $('pinBar').hidden = true; pollToggle.hidden = true; $('polls').replaceChildren(); $('typing').textContent = ''; $('replyBar').hidden = true; }
 }
 
 function renderChats() {
@@ -999,16 +1009,32 @@ function renderPins(c) {
 
 function renderPolls(c) {
   const polls = [...S.polls.values()].filter((p) => 'grp:' + p.groupId === c.id);
-  $('polls').replaceChildren(...polls.map((p) => {
+  const hidden = S.hiddenPolls.has(c.id);
+  const panel = $('polls');
+  pollToggle.hidden = !polls.length;
+  pollToggle.textContent = hidden ? 'Show polls (' + polls.length + ')' : 'Hide polls';
+  pollToggle.setAttribute('aria-expanded', String(!hidden));
+  panel.hidden = hidden;
+  if (hidden) { panel.replaceChildren(); return; }
+  panel.replaceChildren(...polls.map((p) => {
     const members = Array.from({ length: +p['member.n'] }, (_, i) => p['member.' + i]);
     const myVote = p['vote.' + members.indexOf(S.me)];
     const totals = Array.from({ length: +p['option.n'] }, (_, i) => +p['total.' + i]);
     const sum = totals.reduce((a, b) => a + b, 0) || 1;
-    return h('div', { class: 'poll' }, h('div', { class: 'q' }, '📊 ' + p.question),
+    const closed = p.closed === 'true';
+    const canClose = p.creator === S.me || c.myRole === 'MODERATOR';
+    const action = closed ? h('span', { class: 'dim small' }, 'Closed')
+      : canClose ? h('button', { class: 'link', onclick: async () => {
+        if (!await confirmBox('CLOSE POLL', 'End voting and keep the current results?', 'CLOSE POLL')) return;
+        if (S.ws?.readyState !== WebSocket.OPEN) { toast('Reconnect to close the poll.'); return; }
+        send(OP.POLL_CLOSE, { pollId: p.pollId });
+      } }, 'Close poll') : null;
+    return h('div', { class: 'poll' }, h('div', { class: 'q' }, h('span', {}, '📊 ' + p.question), action),
       ...totals.map((n, i) => {
         const bar = h('span', { class: 'bar' });
         bar.style.width = Math.round((100 * n) / sum) + '%';
         return h('button', { class: 'opt' + (myVote === String(i) ? ' chosen' : ''),
+          disabled: closed,
           onclick: () => send(OP.POLL_VOTE, { pollId: p.pollId, option: i }) }, bar,
         h('span', { class: 'lbl' }, p['option.' + i]), h('span', { class: 'n' }, String(n)));
       }));
@@ -1509,6 +1535,12 @@ $('pollBtn').onclick = async () => {
   const fields = { groupId: S.active.slice(4), question, 'option.n': options.length };
   options.forEach((o, i) => { fields['option.' + i] = o; });
   send(OP.POLL_CREATE, fields);
+};
+pollToggle.onclick = () => {
+  const c = S.convs.get(S.active);
+  if (!c) return;
+  if (!S.hiddenPolls.delete(c.id)) S.hiddenPolls.add(c.id);
+  renderPolls(c);
 };
 $('newPost').onclick = () => share('post');
 $('newStory').onclick = () => share('story');

@@ -844,6 +844,26 @@ public final class EmberTestSuite {
             assertTrue(outsiderPollDenied.await(10, TimeUnit.SECONDS), "Outsider poll vote was allowed");
             clients.get("bob").changeGroupMember(group, "eve", "ADD");
             assertTrue(bobMemberDenied.await(10, TimeUnit.SECONDS), "Non-moderator member change was allowed");
+            clients.get("bob").closePoll(pollId);
+            waitFor(() -> "Only the poll creator or a group moderator can close it"
+                    .equals(clients.get("bob").model().errorMessage()), "Another member could close the poll");
+            clients.get("alice").closePoll(pollId);
+            waitFor(() -> clients.get("bob").model().polls(group).stream()
+                    .anyMatch(p -> p.pollId().equals(pollId) && p.closed()), "Closed poll was not broadcast");
+            clients.get("bob").votePoll(pollId, 1);
+            waitFor(() -> "Poll is closed".equals(clients.get("bob").model().errorMessage()),
+                    "Closed poll accepted a vote");
+            assertEquals(List.of(1, 0), clients.get("bob").model().polls(group).get(0).totals(),
+                    "Closing the poll changed its results");
+            clients.get("bob").createPoll(group, "A student poll?", List.of("Yes", "No"));
+            waitFor(() -> clients.get("bob").model().polls(group).stream()
+                    .anyMatch(p -> "bob".equals(p.creatorUserId())), "Poll creator was not broadcast");
+            var studentPoll = clients.get("bob").model().polls(group).stream()
+                    .filter(p -> "bob".equals(p.creatorUserId())).findFirst().orElseThrow();
+            clients.get("bob").closePoll(studentPoll.pollId());
+            waitFor(() -> clients.get("alice").model().polls(group).stream()
+                    .anyMatch(p -> p.pollId().equals(studentPoll.pollId()) && p.closed()),
+                    "A student could not close their own poll");
             clients.get("eve").sendMessage("grp:" + group, "forbidden group send");
             clients.get("eve").sendMessage("dm:alice:bob", "forbidden direct send");
             clients.get("eve").requestHistory("grp:" + group, Long.MAX_VALUE, 10);
@@ -2992,7 +3012,10 @@ public final class EmberTestSuite {
         edu.ember.common.model.PollData poll = new edu.ember.common.model.PollData("poll-1",
                 "group-1", "When?", List.of("Today", "Tomorrow"), List.of("alice", "bob"));
         first.savePoll(poll);
-        first.votePoll("poll-1", "bob", 1);
+        assertTrue(first.votePoll("poll-1", "bob", 1), "Open legacy poll rejected a vote");
+        assertTrue(poll.canClose("alice", UserRole.MODERATOR), "A moderator cannot close a legacy poll");
+        first.closePoll("poll-1");
+        first.closePoll("poll-1");
         first.setPostLike(post.postId(), "bob", true);
         first.addComment(new PostComment("comment-1", post.postId(), "bob", "مرحبا 🌋", 102));
         first.close();
@@ -3010,6 +3033,9 @@ public final class EmberTestSuite {
                 "Story was not restored from WAL");
         assertEquals(List.of(0, 1), recovered.findPoll("poll-1").orElseThrow().totals(),
                 "Poll and vote were not restored from WAL");
+        assertTrue(recovered.findPoll("poll-1").orElseThrow().closed(),
+                "Closed poll reopened after WAL replay");
+        assertFalse(recovered.votePoll("poll-1", "bob", 0), "Replayed closed poll accepted a vote");
         assertTrue(recovered.followStatus("charlie", "alice").isEmpty(),
                 "Blocking did not clear a pending follow in recovered state");
         assertEquals(List.of("bob"), recovered.followersOf("alice"),

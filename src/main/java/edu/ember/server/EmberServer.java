@@ -560,6 +560,7 @@ public final class EmberServer implements AutoCloseable {
                     case edu.ember.common.protocol.WireOpcodes.CMD_STORY_VIEW -> viewStories(frame);
                     case edu.ember.common.protocol.WireOpcodes.CMD_POLL_CREATE -> createPoll(frame);
                     case edu.ember.common.protocol.WireOpcodes.CMD_POLL_VOTE -> votePoll(frame);
+                    case edu.ember.common.protocol.WireOpcodes.CMD_POLL_CLOSE -> closePoll(frame);
                     case edu.ember.common.protocol.WireOpcodes.CMD_ADMIN_ACTION -> adminAction(frame);
                     case edu.ember.common.protocol.WireOpcodes.CMD_FEED_PULL -> pullFeed(frame);
                     case edu.ember.common.protocol.WireOpcodes.CMD_PROFILE_GET -> getProfile(frame);
@@ -1555,7 +1556,7 @@ public final class EmberServer implements AutoCloseable {
             }
             var poll = new edu.ember.common.model.PollData(
                     java.util.UUID.randomUUID().toString(), groupId, question, options,
-                    java.util.List.copyOf(group.members().keySet()));
+                    java.util.List.copyOf(group.members().keySet()), userId);
             storage.savePoll(poll);
             sendPollUpdate(poll);
         }
@@ -1573,7 +1574,27 @@ public final class EmberServer implements AutoCloseable {
             catch (NumberFormatException exception) {
                 throw new edu.ember.common.exceptions.ValidationException("Invalid poll option");
             }
-            storage.votePoll(pollId, userId, option);
+            if (option < 0 || option >= poll.options().size() || !poll.memberIds().contains(userId)) {
+                throw new edu.ember.common.exceptions.ValidationException("Invalid poll vote");
+            }
+            if (!storage.votePoll(pollId, userId, option)) {
+                throw new edu.ember.common.exceptions.ValidationException("Poll is closed");
+            }
+            sendPollUpdate(poll);
+        }
+
+        private void closePoll(edu.ember.common.protocol.WireFrame frame) throws IOException,
+                edu.ember.common.exceptions.EmberException {
+            requireAuthenticated(frame.correlationId());
+            String pollId = new MapFields(frame.payload()).required("pollId");
+            var poll = storage.findPoll(pollId).orElseThrow(
+                    () -> new edu.ember.common.exceptions.ResourceNotFoundException("Poll not found"));
+            var group = groupService.requireMember(userId, poll.groupId());
+            if (!poll.canClose(userId, group.roleOf(userId))) {
+                throw new edu.ember.common.exceptions.AuthorizationException(
+                        "Only the poll creator or a group moderator can close it");
+            }
+            storage.closePoll(pollId);
             sendPollUpdate(poll);
         }
 
@@ -1633,15 +1654,23 @@ public final class EmberServer implements AutoCloseable {
             java.util.Map<String, String> fields = new java.util.HashMap<>();
             fields.put("pollId", poll.pollId()); fields.put("groupId", poll.groupId());
             fields.put("question", poll.question());
+            fields.put("creator", poll.creatorUserId());
             fields.put("option.n", Integer.toString(poll.options().size()));
             fields.put("member.n", Integer.toString(poll.memberIds().size()));
+            java.util.List<Integer> totals;
+            int[][] votes;
+            synchronized (poll) {
+                fields.put("closed", Boolean.toString(poll.closed()));
+                totals = poll.totals();
+                votes = poll.voteMatrix();
+            }
             for (int index = 0; index < poll.options().size(); index++) {
                 fields.put("option." + index, poll.options().get(index));
-                fields.put("total." + index, Integer.toString(poll.totals().get(index)));
+                fields.put("total." + index, Integer.toString(totals.get(index)));
             }
             for (int index = 0; index < poll.memberIds().size(); index++) {
                 fields.put("member." + index, poll.memberIds().get(index));
-                int[] row = poll.voteMatrix()[index];
+                int[] row = votes[index];
                 for (int option = 0; option < row.length; option++) {
                     if (row[option] == 1) { fields.put("vote." + index, Integer.toString(option)); }
                 }

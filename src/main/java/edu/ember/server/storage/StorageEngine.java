@@ -51,7 +51,8 @@ public interface StorageEngine extends AutoCloseable {
     void savePoll(PollData poll) throws IOException;
     Optional<PollData> findPoll(String pollId) throws IOException;
     List<PollData> pollsForGroup(String groupId) throws IOException;
-    void votePoll(String pollId, String userId, int optionIndex) throws IOException;
+    boolean votePoll(String pollId, String userId, int optionIndex) throws IOException;
+    void closePoll(String pollId) throws IOException;
     List<String> followersOf(String userId) throws IOException;
     List<String> followingOf(String userId) throws IOException;
     void saveMedia(MediaAsset asset) throws IOException;
