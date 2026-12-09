@@ -607,14 +607,14 @@ async function startVideoEncoder(c, codec) {
     r.ladder = new Ladder(2); // what the network sustains, starting at 360p
     const lim = relayLimit(relayInputs(c));
     r.rung = lim.rung; r.fpsCap = lim.fps; c.limit = lim;
-    if (!(await configureVideo(c))) { toast('video cannot be relayed on this browser; voice only'); return; }
-    r.adaptTimer = setInterval(() => adaptVideoV2(c), 1000); // trouble is checked every second: down in <= 2 s
-    c.timers.push(r.adaptTimer);
-    return;
+  } else {
+    r.rung = Math.min(2, maxRung(c));
   }
-  r.rung = Math.min(2, maxRung(c)); // start at 360p, then climb
-  if (!(await configureVideo(c))) { toast('video cannot be relayed on this browser; voice only'); return; }
-  r.adaptTimer = setInterval(() => adaptVideo(c), 2000);
+  const configured = await configureVideo(c);
+  if (call !== c || r.vcodecId !== codec) return;
+  if (!configured) { toast('video cannot be relayed on this browser; voice only'); return; }
+  const adapt = c.v2 ? adaptVideoV2 : adaptVideo;
+  r.adaptTimer = setInterval(() => adapt(c), c.v2 ? 1000 : 2000);
   c.timers.push(r.adaptTimer);
 }
 
