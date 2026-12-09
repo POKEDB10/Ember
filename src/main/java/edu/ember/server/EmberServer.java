@@ -1764,10 +1764,14 @@ public final class EmberServer implements AutoCloseable {
             GroupChat group = storage.findGroup(groupId).orElseThrow(
                     () -> new edu.ember.common.exceptions.AuthorizationException("Group not found"));
             java.util.Map<String, String> fields = groupFields(group);
+            if (group.contains(userId)) {
+                send(edu.ember.common.protocol.FrameFactory.event(
+                        edu.ember.common.protocol.WireOpcodes.EVT_GROUP_UPDATE, correlationId, fields));
+            }
             var event = edu.ember.common.protocol.FrameFactory.event(
-                    edu.ember.common.protocol.WireOpcodes.EVT_GROUP_UPDATE, correlationId, fields);
+                    edu.ember.common.protocol.WireOpcodes.EVT_GROUP_UPDATE, 0, fields);
             for (String memberId : groupService.memberIds(groupId)) {
-                sendToUser(memberId, event, null);
+                sendToUser(memberId, event, this);
             }
         }
 

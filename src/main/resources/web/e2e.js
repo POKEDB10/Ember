@@ -73,7 +73,7 @@ async function newAccountKey(password, replace) {
   const id = enc(rand(16)), pub = enc(await crypto.subtle.exportKey('raw', pair.publicKey)), salt = rand(16), iv = rand(12);
   const sealed = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: backupData(id, pub) }, await backupKey(password, salt), pkcs8);
   await request(OP.DEVICE_KEY, { deviceId: id, action: 'backup', replace: replace ? '1' : '0',
-    backup: KB.PREFIX + [id, pub, enc(salt), enc(iv), enc(new Uint8Array(sealed))].join('.') });
+    backup: KB.PREFIX + [id, pub, enc(salt), enc(iv), enc(new Uint8Array(sealed))].join('.') }, OP.KEYS);
   const dev = { id, pub, priv: await crypto.subtle.importKey('pkcs8', pkcs8, ECDH, false, ['deriveBits']), shared: true };
   pkcs8.fill(0);
   return dev;
@@ -115,7 +115,7 @@ function e2eStart(password, backup) {
     }
     e2e.dev = dev;
     e2e.olds = dev.olds || [];
-    await request(OP.DEVICE_KEY, { deviceId: dev.id, pub: dev.pub }).catch(() => {});
+    await request(OP.DEVICE_KEY, { deviceId: dev.id, pub: dev.pub }, OP.KEYS).catch(() => {});
     if (e2e.resync) { e2e.resync = false; setTimeout(e2eResync, 0); }
     return dev;
   })();
@@ -135,7 +135,7 @@ async function e2eUnlock() {
   e2e.dev = await adopt(e2e.dev, e2e.unlocked);
   e2e.olds = e2e.dev.olds; e2e.unlocked = null; e2e.backup = '';
   e2e.ready = Promise.resolve(e2e.dev);
-  await request(OP.DEVICE_KEY, { deviceId: e2e.dev.id, pub: e2e.dev.pub }).catch(() => {});
+  await request(OP.DEVICE_KEY, { deviceId: e2e.dev.id, pub: e2e.dev.pub }, OP.KEYS).catch(() => {});
   e2e.secrets.clear();
   toast('🔑 unlocked');
   e2eResync();
@@ -161,7 +161,8 @@ async function e2eRetire(user) {
 async function keysFor(convId, fresh) {
   const hit = e2e.keys.get(convId);
   if (hit && !fresh && Date.now() - hit.at < E2E.CACHE_MS) return hit.list;
-  const f = await request(OP.KEYS_GET, { convId });
+  const f = await request(OP.KEYS_GET, { convId }, OP.KEYS);
+  if (f.convId !== convId || !/^\d+$/.test(f.n)) throw new Error('Ember returned no device key list. Try again.');
   // Only well-formed keys of people actually in this chat are used; anything else is ignored.
   const members = chatMembers(convId);
   const list = Array.from({ length: +f.n || 0 }, (_, i) => ({ user: f['user.' + i], dev: f['dev.' + i], pub: f['pub.' + i], active: f['active.' + i] === 'true' }))
@@ -257,22 +258,24 @@ async function binding(convId, sender, msgId, iv, ct) {
 /** Returns the body to send: encrypted for every device in the chat, or refuses. */
 async function sealBody(convId, msgId, text) {
   await e2e.ready;
-  const list = (await keysFor(convId)).filter((k) => k.active);
+  const people = chatMembers(convId)?.filter((u) => u !== S.me) || [];
+  let keys = await keysFor(convId);
+  if (people.some((user) => !keys.some((k) => k.user === user && k.active))) keys = await keysFor(convId, true);
+  const list = keys.filter((k) => k.active);
   const others = new Set(list.filter((k) => k.user !== S.me).map((k) => k.user));
-  const c = S.convs.get(convId);
-  const people = convId.startsWith('dm:') ? [peer({ id: convId })] : (c && c.members ? c.members.filter((u) => u !== S.me) : [...others]);
   const missing = people.filter((u) => !others.has(u));
   if (!others.size) {
     // Nobody else has encryption set up yet (they have not opened the new app). Plain text only for
     // a chat that never used encryption, with people never seen with keys: once seen, never downgrade.
-    const all = await keysFor(convId);
-    if (wasEncrypted(convId) || all.some((k) => k.user !== S.me) || missing.some(everKeyed)) {
+    if (wasEncrypted(convId) || keys.some((k) => k.user !== S.me) || missing.some(everKeyed)) {
       throw new Error('cannot encrypt: their devices are missing. Not sent.');
     }
     return text;
   }
   markEncrypted(convId);
-  if (convId.startsWith('dm:') && missing.length) throw new Error('cannot encrypt for this chat. Not sent.');
+  if (missing.some(everKeyed) || (convId.startsWith('dm:') && missing.length)) {
+    throw new Error('Some chat members’ encryption keys are unavailable. Try again.');
+  }
   if (!list.some((k) => k.dev === e2e.dev.id)) list.push({ user: S.me, dev: e2e.dev.id, pub: e2e.dev.pub, active: true });
   const msgKeyRaw = rand(32), iv = rand(12), salt = rand(16);
   const msgKey = await crypto.subtle.importKey('raw', msgKeyRaw, 'AES-GCM', false, ['encrypt']);

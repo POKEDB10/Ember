@@ -163,9 +163,6 @@ async function joinHandoff() {
 function onMoved(c, userId) {
   const old = c.peers.get(userId);
   if (!old) return;
-  old.gone = true; // its timers stop sending; the server would deliver them to the new device
-  if (old.resize) old.resize.disconnect();
-  if (old.relay && old.relay.tag) c.byTag.delete(old.relay.tag);
   dropPeer(c, old);
   if (c.relay) newSenderKey(c.relay); // the old device cannot read what follows; the new one gets this key
   addPeer(c, userId);
@@ -190,7 +187,7 @@ function onCallEvent(f) {
   if (f.kind === 'moved') { if (c.v2) onMoved(c, f.userId); return; }
   if (f.kind === 'left') {
     const p = c.peers.get(f.userId);
-    if (p) { closePeer(p); c.peers.delete(f.userId); }
+    if (p) dropPeer(c, p);
     toast(name(f.userId) + ' left');
     if (c.mode === 'relay') rotateSenderKey(c); // the person who left can no longer read what follows
     renderPeople();
@@ -225,7 +222,8 @@ function addPeer(c, user) {
   if (c.peers.has(user)) return c.peers.get(user);
   let done;
   const p = { user, pair: crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']),
-    myPub: null, key: null, keyReady: new Promise((r) => { done = r; }), sigSend: 0, sigRecv: -1, chain: Promise.resolve(),
+    myPub: null, key: null, keyReady: new Promise((r) => { done = r; }), sigSend: 0, sigRecv: -1,
+    chain: Promise.resolve(), sendSignals: Promise.resolve(),
     pc: null, iceQueue: [], videoSender: null, code: '', relay: null, sentRelay: false, tile: tile(user),
     camOff: !c.video, muted: false, hand: 0 };
   p.keyDone = done;
@@ -253,7 +251,12 @@ function closePeer(p) {
   p.tile.el.remove();
 }
 
-function dropPeer(c, p) { closePeer(p); c.peers.delete(p.user); renderPeople(); }
+function dropPeer(c, p) {
+  p.gone = true;
+  if (p.resize) p.resize.disconnect();
+  if (p.relay) c.byTag.delete(p.relay.tag);
+  closePeer(p); c.peers.delete(p.user); renderPeople();
+}
 
 function renderPeople() {
   if (!call) return;
@@ -313,11 +316,17 @@ async function seal(key, head, plain) {
   return out;
 }
 
-async function sendSignal(c, p, kind, obj) {
-  await p.keyReady;
-  const head = new Uint8Array(5); head[0] = sigDir(p, true); new DataView(head.buffer).setUint32(1, ++p.sigSend);
-  const sealed = await seal(p.key, head, utf8.encode(JSON.stringify(obj)));
-  if (call === c && !p.gone) send(OP.CALL, { kind, callId: c.id, to: p.user, data: b64(sealed) });
+function sendSignal(c, p, kind, obj) {
+  // WebCrypto can finish out of order, but a peer rejects old signal counters.
+  const sent = p.sendSignals.then(async () => {
+    await p.keyReady;
+    if (call !== c || p.gone) return;
+    const head = new Uint8Array(5); head[0] = sigDir(p, true); new DataView(head.buffer).setUint32(1, ++p.sigSend);
+    const sealed = await seal(p.key, head, utf8.encode(JSON.stringify(obj)));
+    if (call === c && !p.gone) send(OP.CALL, { kind, callId: c.id, to: p.user, data: b64(sealed) });
+  });
+  p.sendSignals = sent.catch(() => {});
+  return sent;
 }
 
 async function openSignal(p, data) {
@@ -441,7 +450,7 @@ function sendRelayInfo(c, p) {
   p.sentRelay = true;
   const info = { key: b64(r.sendKeyRaw), tag: b64(r.sendTag), opus: r.opusOk, adpcm: true, video: r.decodable };
   if (c.v2) { info.v = 2; info.codecs = (r.opusOk ? [AC.OPUS] : []).concat([AC.ADPCM32, AC.ADPCM, AC.MULAW]); }
-  sendSignal(c, p, 'relay', info).catch(() => {});
+  return sendSignal(c, p, 'relay', info).catch(() => {});
 }
 
 async function onRelaySignal(c, p, msg) {
@@ -459,7 +468,8 @@ async function onRelaySignal(c, p, msg) {
 }
 
 async function startRelay(c) {
-  const r = c.relay = { sendKeyRaw: null, sendKey: null, sendTag: null, sendCtr: 0, sendChain: Promise.resolve(), forceKey: true, frames: 0 };
+  const r = c.relay = { sendKeyRaw: null, sendKey: null, sendTag: null, sendCtr: 0, sendChain: Promise.resolve(),
+    forceKey: true, frames: 0, videoConfig: 0 };
   await newSenderKey(r);
   const actx = r.actx = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
   await actx.audioWorklet.addModule('/call-worklet.js');
@@ -493,18 +503,21 @@ async function startRelay(c) {
 }
 
 async function newSenderKey(r) {
-  r.sendKeyRaw = rand(16);
-  r.sendTag = rand(4);
-  r.sendKey = await crypto.subtle.importKey('raw', r.sendKeyRaw, 'AES-GCM', false, ['encrypt']);
-  r.sendCtr = 0;
-  r.forceKey = true;
+  const raw = rand(16);
+  const key = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt']);
+  Object.assign(r, { sendKeyRaw: raw, sendKey: key, sendTag: rand(4), sendCtr: 0, forceKey: true });
 }
 
 /** After someone leaves: a new sender key, given only to the people still in the call. */
-async function rotateSenderKey(c) {
-  if (!c.relay) return;
-  await newSenderKey(c.relay);
-  for (const p of c.peers.values()) if (p.key) sendRelayInfo(c, p);
+function rotateSenderKey(c) {
+  const r = c.relay;
+  r.rekeys = (r.rekeys || 0) + 1;
+  r.rekey = (r.rekey || Promise.resolve()).then(async () => {
+    if (call !== c) return;
+    await newSenderKey(r);
+    await Promise.all([...c.peers.values()].filter((p) => p.key).map((p) => sendRelayInfo(c, p)));
+    r.forceKey = true;
+  }).catch(() => { if (call === c) hangUp(); }).finally(() => { r.rekeys--; });
 }
 
 /** The relay runs over TCP, which never loses packets, so loss-recovery (FEC) bits go to the voice itself. */
@@ -608,7 +621,8 @@ async function startVideoEncoder(c, codec) {
 /** The best rung this call can use: fewer people and a sharper camera allow more. */
 function maxRung(c) {
   const people = c.peers.size + 1, camera = $('callLocal').videoHeight || CALL.H;
-  let top = people <= 2 ? 4 : people === 3 ? 3 : people <= 5 ? 2 : 1;
+  // Each extra participant adds another copy of the stream over the relay.
+  let top = !c.group ? 4 : people <= 3 ? 2 : people <= 5 ? 1 : 0;
   while (top > 0 && LADDER[top].h > camera) top--;
   return top;
 }
@@ -616,17 +630,20 @@ function maxRung(c) {
 /** (Re)configures the encoder for the current rung; returns false when no rung is supported. */
 async function configureVideo(c) {
   const r = c.relay;
-  for (; r.rung >= 0; r.rung--) {
-    const q = { ...LADDER[r.rung], fps: Math.min(LADDER[r.rung].fps, r.fpsCap || 30) };
+  const version = ++r.videoConfig;
+  for (let rung = r.rung; rung >= 0; rung--) {
+    const q = { ...LADDER[rung], fps: Math.min(LADDER[rung].fps, r.fpsCap || 30) };
     const config = { codec: VCODEC[r.vcodecId], width: q.w, height: q.h, bitrate: q.bps, framerate: q.fps, latencyMode: 'realtime' };
     if (r.vcodecId === VC.AVC) config.avc = { format: 'annexb' };
-    if (!(await VideoEncoder.isConfigSupported(config).then((x) => x.supported, () => false))) continue;
-    if (call !== c || !c.relay) return false;
+    const supported = await VideoEncoder.isConfigSupported(config).then((x) => x.supported, () => false);
+    if (call !== c || r.videoConfig !== version) return true;
+    if (!supported) continue;
+    r.rung = rung;
     if (!r.venc || r.venc.state === 'closed') {
       const codec = r.vcodecId;
       r.venc = new VideoEncoder({
         output: (chunk) => { r.lastVideoOut = performance.now(); sendPacket(c, PKT.VIDEO, codec | (chunk.type === 'key' ? 0x80 : 0), chunk); },
-        error: () => { if (c.v2) rebuildEncoder(c); },
+        error: () => {}, // The timer rebuilds a closed or stalled encoder at a bounded rate.
       });
       r.lastVideoOut = performance.now();
     }
@@ -638,21 +655,25 @@ async function configureVideo(c) {
     clearInterval(r.videoTimer);
     const local = $('callLocal'), venc = r.venc;
     r.videoTimer = setInterval(() => {
-      if (call !== c || r.venc !== venc || venc.state !== 'configured' || !c.camOn || local.readyState < 2) return;
-      if (c.v2 && [...c.peers.values()].every((x) => x.peerPaused)) return; // they cannot see us: encode nothing
-      if (r.draining) return; // the relay path is backed up: let it empty before sending more video
-      // Congested: skip this frame before encoding (the stream stays decodable, voice goes first).
-      if (venc.encodeQueueSize > 1 || !S.ws || S.ws.bufferedAmount > q.bps / 32) {
-        if (!c.v2 || performance.now() > r.graceUntil) r.skipped++;
+      if (call !== c || r.venc !== venc) return;
+      const now = performance.now();
+      if (!c.camOn || local.readyState < 2 || r.draining || r.rekeys || (c.v2 && [...c.peers.values()].every((x) => x.peerPaused))) {
+        r.lastVideoOut = now;
         return;
       }
+      // Congested: skip this frame before encoding (the stream stays decodable, voice goes first).
+      if (!S.ws || S.ws.bufferedAmount > q.bps / 32) {
+        r.lastVideoOut = now;
+        if (!c.v2 || now > r.graceUntil) r.skipped++;
+        return;
+      }
+      if (now - r.lastVideoOut > 3000) { rebuildEncoder(c); return; }
+      if (venc.state !== 'configured' || venc.encodeQueueSize > 1) { r.skipped++; return; }
       r.g.drawImage(local, 0, 0, q.w, q.h);
-      const vf = new VideoFrame(r.canvas, { timestamp: performance.now() * 1000 });
-      const keyFrame = r.forceKey || r.frames++ % (q.fps * CALL.KEY_SECONDS) === 0;
+      const vf = new VideoFrame(r.canvas, { timestamp: now * 1000 });
+      const keyFrame = r.forceKey || r.frames++ % (q.fps * (c.group ? 2 : CALL.KEY_SECONDS)) === 0;
       r.forceKey = false;
       venc.encode(vf, { keyFrame });
-      // Watchdog (calls v2): an encoder that takes frames but has produced nothing for 3 s is rebuilt.
-      if (c.v2 && performance.now() - r.lastVideoOut > 3000) { r.lastVideoOut = performance.now(); rebuildEncoder(c); }
       vf.close();
     }, Math.round(1000 / q.fps));
     c.timers.push(r.videoTimer);
@@ -885,7 +906,7 @@ function adaptVideo(c) {
  */
 function sendPacket(c, type, flags, data, time) {
   const r = c.relay;
-  if (!r) return;
+  if (!r || r.rekeys) return;
   const len = data.byteLength;
   const plain = new Uint8Array(6 + len);
   plain[0] = type; plain[1] = flags;
@@ -896,7 +917,7 @@ function sendPacket(c, type, flags, data, time) {
   r.sentBytes = (r.sentBytes || 0) + len;
   if (type === PKT.VIDEO) r.framesOut = (r.framesOut || 0) + 1;
   r.sendChain = r.sendChain.then(() => seal(key, head, plain)).then((sealed) => {
-    if (call === c && S.ws && S.ws.readyState === 1) S.ws.send(frame(OP.CALL_MEDIA, 0, sealed));
+    if (call === c && r.sendKey === key && !r.rekeys && S.ws && S.ws.readyState === 1) S.ws.send(frame(OP.CALL_MEDIA, 0, sealed));
   }).catch(() => {});
 }
 
@@ -911,10 +932,12 @@ function onCallMedia(stamped) {
   if (!p || !p.relay || p.user !== sender) return;
   const copy = bytes.slice(), r = p.relay;
   r.chain = r.chain.then(async () => {
+    if (call !== c || p.gone || p.relay !== r) return;
     const ctr = new DataView(copy.buffer).getUint32(4);
     if (ctr <= r.lastCtr) return; // replayed or old
     const iv = new Uint8Array(12); iv.set(copy.subarray(0, 8));
     const plain = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv, additionalData: copy.subarray(0, 8) }, r.key, copy.subarray(8)));
+    if (call !== c || p.gone || p.relay !== r) return;
     r.lastCtr = ctr;
     onPacket(c, p, plain);
   }).catch(() => {});
@@ -1007,7 +1030,8 @@ function drawRemote(p, vf) {
 /** Queue guard (calls v2 flag on): pause video while the relay path is backed up; see queueGuard. */
 function guardQueue(c, waitingMs) {
   const r = c.relay;
-  if (!r || !S.callsV2 || !callPrefs.v2) return;
+  // In a group, an RTT spike from one peer must not pause video for every viewer.
+  if (!r || c.group || !S.callsV2 || !callPrefs.v2) return;
   const step = queueGuard(r, waitingMs || c.rtt, c.minRtt, performance.now());
   if (step === 'drain') {
     r.drains = (r.drains || 0) + 1;

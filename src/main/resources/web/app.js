@@ -96,11 +96,20 @@ function send(op, fields = {}) {
   return corr;
 }
 
-/** Sends a command and resolves with the first reply that carries its correlation id. */
-function request(op, fields = {}) {
+/** Sends a command and waits for its reply, optionally checking the response opcode. */
+function request(op, fields = {}, replyOp) {
   return new Promise((resolve, reject) => {
     if (!S.ws || S.ws.readyState !== 1) return reject(new Error('offline'));
-    S.waiting.set(send(op, fields), { resolve, reject });
+    const corr = send(op, fields);
+    const timer = replyOp && setTimeout(() => {
+      S.waiting.delete(corr);
+      reject(new Error('No reply from Ember. Try again.'));
+    }, 30000);
+    S.waiting.set(corr, {
+      replyOp,
+      resolve: (value) => { clearTimeout(timer); resolve(value); },
+      reject: (error) => { clearTimeout(timer); reject(error); },
+    });
   });
 }
 
@@ -200,7 +209,7 @@ function handle({ op, corr, f }) {
     case OP.DELIVER: onDeliver(addMsg(f, true)); saveSoon(); break;
     case OP.ACK: {
       const m = findMsg(f.clientMsgId);
-      if (m) { m.pending = false; m.seq = +f.convSeq; m.ts = +f.serverTs; m.expires = +f.expiresAtMs; bumpSeq(f.globalSeq); renderSoon(); saveSoon(); }
+      if (m) { m.pending = false; m.failed = ''; m.seq = +f.convSeq; m.ts = +f.serverTs; m.expires = +f.expiresAtMs; bumpSeq(f.globalSeq); renderSoon(); saveSoon(); }
       break;
     }
     case OP.RECEIPT_UPDATE: {
@@ -214,7 +223,9 @@ function handle({ op, corr, f }) {
     case OP.GROUP_UPDATE: {
       const c = conv('grp:' + f.groupId);
       c.name = f.groupName;
-      c.members = Array.from({ length: +f['member.n'] }, (_, i) => f['member.' + i]);
+      const members = Array.from({ length: +f['member.n'] }, (_, i) => f['member.' + i]);
+      if (members.length !== c.members?.length || members.some((member) => !c.members.includes(member))) e2e.keys.delete(c.id);
+      c.members = members;
       renderSoon(); saveSoon();
       break;
     }
@@ -237,7 +248,7 @@ function handle({ op, corr, f }) {
       break;
   }
   const waiter = corr && S.waiting.get(corr);
-  if (waiter) {
+  if (waiter && (op === OP.ERROR || !waiter.replyOp || op === waiter.replyOp)) {
     S.waiting.delete(corr);
     op === OP.ERROR ? waiter.reject(new Error(f.message)) : waiter.resolve(f);
   }
@@ -351,7 +362,7 @@ function addMsg(f, live) {
   }
   Object.assign(m, {
     body: f.body, ts: +f.serverTs, seq: +f.convSeq, expires: +f.expiresAtMs || 0,
-    replyPreview: f.replyPreview || '', pending: false,
+    replyPreview: f.replyPreview || '', pending: false, failed: '',
   });
   m.e2e = f.e2e || ''; m.replyTo = f.replyToId || '';
   if (f.pinned != null) m.pinned = f.pinned === 'true';
@@ -717,7 +728,7 @@ function showNotice({ title, body, conv: convId, reply, follower }) {
   }
   const card = h('form', { class: 'notice', onsubmit: (e) => {
     e.preventDefault();
-    if (input && input.value.trim()) { sendText(convId, input.value.trim()); toast('sent'); close(); }
+    if (input && input.value.trim()) { sendText(convId, input.value.trim()).then((sent) => { if (sent) toast('sent'); }); close(); }
   } },
   h('div', { class: 'notice-head' }, h('strong', {}, title), h('button', { type: 'button', class: 'icon', 'aria-label': 'Dismiss', onclick: close }, '×')),
   h('p', {}, body.length > 140 ? body.slice(0, 140) + '…' : body), input, actions);
@@ -758,7 +769,7 @@ async function unsubscribePush() {
 /** Replies and "open" clicks from notifications arrive here (or as ?open=&reply= on a cold start). */
 function handleLaunch(convId, text) {
   if (!convId) return;
-  if (text) { sendText(convId, text); toast('reply sent'); }
+  if (text) sendText(convId, text).then((sent) => { if (sent) toast('reply sent'); });
   openChat(convId);
 }
 /** A URL is untrusted (anyone can send a link), so it may only open a chat and pre-fill the
@@ -934,7 +945,8 @@ function messageNode(c, m) {
   reacts.length ? h('div', { class: 'reacts' }, ...reacts.map(([e, n]) => h('span', {}, e + n))) : null,
   h('div', { class: 'meta', title: m.e2e === 'true' ? 'end-to-end encrypted' : m.e2e ? '' : 'not end-to-end encrypted (sent before encryption was set up)' },
     (m.e2e === 'true' || m.pending ? '' : m.e2e ? '' : '🔓 ') + (m.pinned ? '📌 ' : '') + (m.starred ? '★ ' : '') + (m.expires ? '⏱ ' : '') + (m.edited ? 'edited · ' : '') + when(m.ts)
-    + (mine ? (m.read ? ' ✓✓' : ' ✓') : '')),
+    + (mine && !m.pending ? (m.read ? ' ✓✓' : ' ✓') : ''),
+    m.failed ? h('button', { class: 'link', title: m.failed, onclick: () => deliverMessage(m) }, 'Not sent · Retry') : null),
   selected ? actionsNode(c, m) : null);
 }
 
@@ -1330,14 +1342,26 @@ function sendText(convId, body, replyTo = '', ttl = 0) {
   const id = crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(36).slice(2);
   const c = conv(convId), parent = replyTo && c.msgs.get(replyTo);
   const m = { id, conv: c.id, from: S.me, body, ts: Date.now(), seq: 0, reacts: {}, pending: true,
-    replyPreview: parent ? parent.body.slice(0, 100) : '', expires: ttl ? 1 : 0, e2e: 'true' };
+    replyTo, replyPreview: parent ? parent.body.slice(0, 100) : '', expires: ttl ? 1 : 0, e2e: 'true' };
   c.msgs.set(id, m);
-  // Encrypted on this device first; the server only ever sees the sealed text.
-  sealBody(c.id, id, body).then((sealed) => {
-    if (!sealed.startsWith('e2e1.')) m.e2e = '';
-    send(OP.SEND, { clientMsgId: id, convId: c.id, body: sealed, ttlSec: ttl, replyToId: replyTo });
-  }).catch((e) => { c.msgs.delete(id); renderSoon(); toast('⚠ ' + e.message); });
+  return deliverMessage(m);
+}
+
+async function deliverMessage(m) {
+  m.failed = '';
   renderSoon();
+  // Encrypted on this device first; the server only ever sees the sealed text.
+  try {
+    const sealed = await sealBody(m.conv, m.id, m.body);
+    if (S.me !== m.from || !m.pending) return false;
+    m.e2e = sealed.startsWith(E2E.PREFIX) ? 'true' : '';
+    await request(OP.SEND, { clientMsgId: m.id, convId: m.conv, body: sealed,
+      ttlSec: m.expires ? 15 : 0, replyToId: m.replyTo }, OP.ACK);
+    return true;
+  } catch (e) {
+    if (m.pending) { m.failed = e.message; renderSoon(); toast('⚠ ' + e.message); }
+    return false;
+  }
 }
 
 function sendCurrent() {
