@@ -3005,6 +3005,12 @@ public final class EmberTestSuite {
         first.setBlocked("alice", "charlie", true);
         first.saveReport(new ModerationReport("report-1", "bob", "profile", "alice",
                 "Abusive profile 🌋", 103));
+        var social = new edu.ember.server.SocialFeedService(first, directory.resolve("media"));
+        var avatar = social.upload("alice", paddedJpeg(2048), "avatar.jpg");
+        first.saveProfile(new UserProfile("bob", "Bob", "", "", false));
+        assertThrows(edu.ember.common.exceptions.AuthorizationException.class,
+                () -> social.updateAvatar("bob", avatar.mediaId()));
+        social.updateAvatar("alice", avatar.mediaId());
         first.saveMedia(media);
         first.savePost(post);
         first.saveStory(new edu.ember.common.model.StoryItem("story-1", "alice", "media-1",
@@ -3025,6 +3031,16 @@ public final class EmberTestSuite {
                 "Profile was not restored from WAL");
         assertTrue(recovered.findProfile("alice").orElseThrow().privateAccount(),
                 "Private-account setting was not restored from WAL");
+        assertEquals(avatar.mediaId(), recovered.findProfile("alice").orElseThrow().avatarMediaId(),
+                "Profile picture selection was not restored from WAL");
+        var restoredSocial = new edu.ember.server.SocialFeedService(recovered, directory.resolve("media"));
+        assertTrue(restoredSocial.media("bob", avatar.mediaId(), true).length > 0,
+                "An approved follower could not read the profile thumbnail");
+        assertThrows(edu.ember.common.exceptions.ResourceNotFoundException.class,
+                () -> restoredSocial.media("charlie", avatar.mediaId(), true));
+        restoredSocial.updateAvatar("alice", "");
+        assertThrows(edu.ember.common.exceptions.ResourceNotFoundException.class,
+                () -> restoredSocial.media("bob", avatar.mediaId(), true));
         assertTrue(recovered.isBlockedEitherDirection("alice", "charlie"),
                 "Block relationship was not restored from WAL");
         assertEquals("Abusive profile 🌋", recovered.listReports().get(0).reason(),

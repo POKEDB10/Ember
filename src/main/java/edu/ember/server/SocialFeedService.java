@@ -90,11 +90,34 @@ public final class SocialFeedService {
                 || bio == null || bio.length() > 280) {
             throw new ValidationException("Profile text exceeds its allowed length");
         }
-        UserProfile previous = profile(requester);
-        UserProfile updated = new UserProfile(requester, displayName.strip(), bio.strip(),
-                previous.avatarMediaId(), privateAccount);
-        storage.saveProfile(updated);
-        return updated;
+        synchronized (storage) {
+            UserProfile previous = profile(requester);
+            UserProfile updated = new UserProfile(requester, displayName.strip(), bio.strip(),
+                    previous.avatarMediaId(), privateAccount);
+            storage.saveProfile(updated);
+            return updated;
+        }
+    }
+
+    public UserProfile updateAvatar(String requester, String mediaId) throws IOException,
+            ResourceNotFoundException, AuthorizationException, ValidationException {
+        synchronized (storage) {
+            UserProfile previous = profile(requester);
+            if (!mediaId.isEmpty()) {
+                MediaAsset asset = storage.findMedia(mediaId).orElseThrow(
+                        () -> new ResourceNotFoundException("Picture not found"));
+                if (!asset.ownerUserId().equals(requester)) {
+                    throw new AuthorizationException("Picture belongs to another account");
+                }
+                if (isVideo(asset)) {
+                    throw new ValidationException("Profile picture must be an image");
+                }
+            }
+            UserProfile updated = new UserProfile(requester, previous.displayName(), previous.bio(),
+                    mediaId, previous.privateAccount());
+            storage.saveProfile(updated);
+            return updated;
+        }
     }
 
     public UserProfile profile(String userId) throws IOException, ResourceNotFoundException {
@@ -208,9 +231,16 @@ public final class SocialFeedService {
         }
         Optional<MediaAsset> asset = storage.findMedia(mediaId);
         if (asset.isPresent()) {
-            Files.deleteIfExists(safePath(asset.get().fileName()));
-            Files.deleteIfExists(safePath(asset.get().thumbnailFileName()));
+            MediaAsset file = asset.get();
+            if (isAvatar(file)) { return; }
+            Files.deleteIfExists(safePath(file.fileName()));
+            Files.deleteIfExists(safePath(file.thumbnailFileName()));
         }
+    }
+
+    private boolean isAvatar(MediaAsset asset) throws IOException {
+        return storage.findProfile(asset.ownerUserId())
+                .map(profile -> asset.mediaId().equals(profile.avatarMediaId())).orElse(false);
     }
 
     /** True while a post or a live story still shows this media. */
@@ -348,6 +378,10 @@ public final class SocialFeedService {
         Optional<MediaAsset> match = storage.findMedia(mediaId);
         boolean visible = false;
         if (match.isPresent()) {
+            MediaAsset asset = match.get();
+            if (isAvatar(asset) && canSee(requester, asset.ownerUserId())) {
+                return asset;
+            }
             for (SocialPost post : storage.listPosts(null, requester, 500)) {
                 if (post.mediaId().equals(mediaId) && canSee(requester, post.ownerUserId())) {
                     visible = true;

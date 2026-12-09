@@ -1,5 +1,5 @@
 // Offline app shell (cache first, refreshed in the background) plus Web Push notifications.
-const CACHE = 'ember-v19';
+const CACHE = 'ember-v20';
 const SHELL = ['/', '/app.js', '/app.css', '/manifest.json', '/icon.svg', '/call.js', '/call-worklet.js', '/e2e.js', '/quality.js'];
 self.addEventListener('install', (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())));
 self.addEventListener('activate', (e) => e.waitUntil(caches.keys()
@@ -11,6 +11,7 @@ self.addEventListener('fetch', (e) => {
   e.respondWith(caches.open(CACHE).then(async (cache) => {
     const cached = await cache.match(e.request);
     const fresh = fetch(e.request).then((res) => { if (res.ok) cache.put(e.request, res.clone()); return res; });
+    if (cached && e.request.mode === 'navigate') return fresh.then((res) => res.ok ? res : cached, () => cached);
     if (cached) { e.waitUntil(fresh.catch(() => {})); return cached; }
     return fresh;
   }));

@@ -1373,12 +1373,21 @@ public final class EmberServer implements AutoCloseable {
             if (!requestedOwner.equals(userId)) {
                 throw new edu.ember.common.exceptions.AuthorizationException("Profile update is not allowed");
             }
-            var profile = socialFeedService.updateProfile(userId,
-                    fields.required("displayName"), fields.required("bio"),
-                    Boolean.parseBoolean(fields.values.getOrDefault("privateAccount", "false")));
+            var profile = fields.values.containsKey("avatarMediaId")
+                    ? socialFeedService.updateAvatar(userId, fields.required("avatarMediaId"))
+                    : socialFeedService.updateProfile(userId,
+                            fields.required("displayName"), fields.required("bio"),
+                            Boolean.parseBoolean(fields.values.getOrDefault("privateAccount", "false")));
             send(edu.ember.common.protocol.FrameFactory.event(
                     edu.ember.common.protocol.WireOpcodes.EVT_PROFILE_DATA,
                     frame.correlationId(), profileFields(profile)));
+            var changed = edu.ember.common.protocol.FrameFactory.event(
+                    edu.ember.common.protocol.WireOpcodes.EVT_NOTIFY, 0,
+                    java.util.Map.of("kind", "PROFILE_CHANGED", "from", userId));
+            sendToUser(userId, changed, this);
+            for (String contact : contactsOf(userId)) {
+                sendToUser(contact, changed, null);
+            }
         }
 
         private void follow(edu.ember.common.protocol.WireFrame frame) throws IOException,

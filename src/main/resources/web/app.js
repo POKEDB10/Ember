@@ -239,8 +239,12 @@ function handle({ op, corr, f }) {
       if (S.polls.get(f.pollId)?.closed === 'true' && f.closed !== 'true') break;
       S.polls.set(f.pollId, f); renderSoon(); break;
     case OP.PROFILE_DATA:
-      if (f.userId && f.displayName != null) S.profiles.set(f.userId, f);
+      if (f.userId && f.displayName != null) {
+        S.profiles.set(f.userId, { ...S.profiles.get(f.userId), ...f });
+        saveSoon();
+      }
       if (f.userId === S.me && f['pending.n'] != null) setPending(f);
+      if (f.userId === S.me && !$('tab-me').hidden) renderMe();
       renderSoon();
       break;
     case OP.NOTIFY: if (!corr) onNotice(f); break;
@@ -274,6 +278,7 @@ function onAuth(f) {
   S.pendingPass = null;
   store.set('ember.token', f.token); store.set('ember.user', f.userId);
   showApp(); setStatus('syncing…');
+  S.asked.clear();
   for (const c of S.convs.values()) c.infoAsked = false;
   if (S.active?.startsWith('grp:')) conv(S.active);
   // The server remembers a status set on another device; otherwise restore this device's choice.
@@ -338,12 +343,15 @@ function onPresence(f) {
 }
 
 function onNotice(f) {
-  if (f.kind === 'FOLLOW_REQUEST') {
+  if (f.kind === 'PROFILE_CHANGED') {
+    if (S.profiles.has(f.from) || S.asked.has(f.from) || f.from === S.me) refreshProfile(f.from);
+  } else if (f.kind === 'FOLLOW_REQUEST') {
     request(OP.PROFILE_GET, { userId: S.me }).catch(() => {});
     if (S.myStatus === 'dnd') return;
     if (document.hidden) systemNotify(name(f.from), 'wants to follow you', '');
     else showNotice({ title: name(f.from), body: 'wants to follow you', follower: f.from });
   } else if (f.kind === 'FOLLOW_APPROVED') {
+    refreshProfile(f.from);
     toast(name(f.from) + ' accepted your follow request');
   }
 }
@@ -394,21 +402,38 @@ function toggleMine(id, emoji, on) {
   S.myReacts.set(id, set);
 }
 
-/** Display name, fetched once per user and then served from memory and the device cache. */
+/** Show cached names immediately and refresh each sender once per connection. */
 function name(userId) {
-  const p = S.profiles.get(userId);
-  if (!p && S.me && !S.asked.has(userId)) {
-    S.asked.add(userId);
-    request(OP.PROFILE_GET, { userId }).catch(() => {});
-  }
-  return p && p.displayName ? p.displayName : userId;
+  if (userId && S.me && S.ws?.readyState === WebSocket.OPEN && !S.asked.has(userId)) refreshProfile(userId);
+  return S.profiles.get(userId)?.displayName || userId;
+}
+
+function refreshProfile(userId) {
+  S.asked.add(userId);
+  return request(OP.PROFILE_GET, { userId }, OP.PROFILE_DATA).catch((error) => {
+    if (error.message !== 'Profile not found') { S.asked.delete(userId); return; }
+    if (S.profiles.delete(userId)) { renderSoon(); saveSoon(); }
+  });
 }
 
 /** Loads display names before rendering a list, so it paints once with the right names. */
 function ensureNames(ids) {
   const missing = [...new Set(ids)].filter((u) => u && !S.profiles.has(u) && !S.asked.has(u));
-  missing.forEach((u) => S.asked.add(u));
-  return Promise.all(missing.map((userId) => request(OP.PROFILE_GET, { userId }).catch(() => {})));
+  return Promise.all(missing.map(refreshProfile));
+}
+
+function avatarNode(userId) {
+  const displayName = name(userId) || '?';
+  const avatar = h('span', { class: 'avatar', 'aria-hidden': 'true' }, displayName.slice(0, 1).toUpperCase());
+  const mediaId = S.profiles.get(userId)?.avatarMediaId;
+  if (mediaId) {
+    const img = h('img', { alt: '', loading: 'lazy', decoding: 'async' });
+    img.onerror = () => img.remove();
+    avatar.append(img);
+    mediaUrl(mediaId, false).then((url) => { if (img.isConnected) img.src = url; })
+      .catch(() => img.remove());
+  }
+  return avatar;
 }
 
 function peer(c) { return c.id.startsWith('dm:') ? c.id.slice(3).split(':').find((u) => u !== S.me) : null; }
@@ -679,10 +704,10 @@ function videoFacts(v) {
 }
 
 /** Photos are shrunk in the browser before upload: at most 1600 px, JPEG 82 %. */
-async function shrinkPhoto(file) {
+async function shrinkPhoto(file, maxSide = 1600) {
   const bitmap = await createImageBitmap(file);
-  const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
-  const canvas = h('canvas', { width: Math.round(bitmap.width * scale), height: Math.round(bitmap.height * scale) });
+  const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+  const canvas = h('canvas', { width: Math.max(1, Math.round(bitmap.width * scale)), height: Math.max(1, Math.round(bitmap.height * scale)) });
   canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
   bitmap.close();
   return new Promise((r, j) => canvas.toBlob((b) => (b ? r(b) : j(new Error('could not read that photo'))), 'image/jpeg', 0.82));
@@ -947,7 +972,7 @@ function bodyNode(m) {
 
 function messageNode(c, m) {
   const mine = m.from === S.me, reacts = Object.entries(m.reacts).filter(([, n]) => n > 0), selected = S.selMsg === m.id;
-  return h('article', { class: 'msg' + (mine ? ' mine' : '') + (m.pending ? ' pending' : '') + (m.pinned ? ' pinned' : '') + (selected ? ' sel' : ''), id: 'm-' + m.id,
+  const bubble = h('article', { class: 'msg' + (mine ? ' mine' : '') + (m.pending ? ' pending' : '') + (m.pinned ? ' pinned' : '') + (selected ? ' sel' : ''), id: 'm-' + m.id,
     onclick: (e) => { if (e.target.tagName !== 'BUTTON') selectMsg(e.currentTarget, c, m); } },
   !mine && c.id.startsWith('grp:') ? h('button', { class: 'who link', onclick: () => openProfile(m.from) }, name(m.from)) : null,
   replyText(c, m) ? h('div', { class: 'quote' }, '↳ ' + replyText(c, m)) : null,
@@ -958,6 +983,7 @@ function messageNode(c, m) {
     + (mine && !m.pending ? (m.read ? ' ✓✓' : ' ✓') : ''),
     m.failed ? h('button', { class: 'link', title: m.failed, onclick: () => deliverMessage(m) }, 'Not sent · Retry') : null),
   selected ? actionsNode(c, m) : null);
+  return h('div', { class: 'msg-row' + (mine ? ' mine' : '') }, avatarNode(m.from), bubble);
 }
 
 /**
@@ -1028,7 +1054,8 @@ function renderPolls(c) {
         if (!await confirmBox('CLOSE POLL', 'End voting and keep the current results?', 'CLOSE POLL')) return;
         if (S.ws?.readyState !== WebSocket.OPEN) { toast('Reconnect to close the poll.'); return; }
         send(OP.POLL_CLOSE, { pollId: p.pollId });
-      } }, 'Close poll') : null;
+      } }, 'Close poll') : h('span', { class: 'dim small' },
+        p.creator ? 'Creator or moderator can close' : 'Moderator can close');
     return h('div', { class: 'poll' }, h('div', { class: 'q' }, h('span', {}, '📊 ' + p.question), action),
       ...totals.map((n, i) => {
         const bar = h('span', { class: 'bar' });
@@ -1185,8 +1212,7 @@ async function openProfile(userId) {
   $('chatTitle').textContent = '▣ ' + name(userId); $('chatSub').textContent = '@' + userId;
   const box = $('content');
   box.replaceChildren(h('div', { class: 'empty' }, 'loading…'));
-  let p = null;
-  try { p = await request(OP.PROFILE_GET, { userId }); } catch { /* private or missing */ }
+  const p = await refreshProfile(userId);
   if (S.view !== 'profile' || S.viewArg !== userId) return;
   if (p) $('chatTitle').textContent = '▣ ' + p.displayName;
   const isMe = userId === S.me;
@@ -1201,6 +1227,7 @@ async function openProfile(userId) {
       h('button', { onclick: () => report('profile', userId) }, 'REPORT'));
   }
   box.replaceChildren(h('section', { class: 'profile' },
+    avatarNode(userId),
     h('h2', {}, p ? p.displayName : userId),
     h('p', { class: 'dim' }, '@' + userId + (p && p.privateAccount === 'true' ? ' · 🔒 private' : '') + (statusText(userId) ? ' · ' + statusText(userId) : '')),
     p ? h('p', {}, p.bio || '') : h('p', { class: 'dim' }, 'This account is private. Follow to request access.'),
@@ -1287,14 +1314,46 @@ async function report(targetType, targetId) {
   try { await request(OP.REPORT, { targetType, targetId, reason: v.reason }); toast('report sent — thank you'); } catch (e) { toast('⚠ ' + e.message); }
 }
 
+let changingAvatar = false;
+
+async function changeAvatar(file) {
+  if (changingAvatar) return;
+  changingAvatar = true; renderMe();
+  try {
+    let avatarMediaId = '';
+    if (file) {
+      if (file.size > 16 * 1024 * 1024) throw new Error('Choose an image under 16 MB.');
+      const image = await shrinkPhoto(file, 192);
+      const upload = await request(OP.MEDIA_UPLOAD, { fileName: 'avatar.jpg', data: await base64(image) }, OP.MEDIA_OK);
+      avatarMediaId = upload.mediaId;
+    }
+    await request(OP.PROFILE_UPDATE, { userId: S.me, avatarMediaId }, OP.PROFILE_DATA);
+    toast(file ? 'Profile picture updated' : 'Profile picture removed');
+  } catch (error) {
+    toast('⚠ ' + (error.name === 'InvalidStateError' ? 'Choose a photo your browser can open.' : error.message));
+  } finally {
+    changingAvatar = false; renderMe();
+  }
+}
+
+$('avatarBtn').onclick = () => {
+  const input = $('avatarPick');
+  input.value = ''; input.click();
+};
+$('avatarPick').onchange = (e) => { if (e.target.files[0]) changeAvatar(e.target.files[0]); };
+$('avatarRemove').onclick = () => changeAvatar(null);
+
 function renderMe() {
   const p = S.profiles.get(S.me), shown = (p && p.displayName) || S.me;
   $('meCard').replaceChildren(
-    h('div', { class: 'avatar', 'aria-hidden': 'true' }, shown.slice(0, 1).toUpperCase()),
+    avatarNode(S.me),
     h('div', { class: 'who' }, h('strong', { class: 'ellipsis' }, shown), h('span', { class: 'dim small' }, '@' + S.me),
       p && p.bio ? h('span', { class: 'bio small' }, p.bio) : null),
     h('button', { class: 'small', onclick: () => openProfile(S.me) }, 'PROFILE'));
   $('requests').replaceChildren(requestsNode());
+  $('avatarBtn').disabled = $('avatarRemove').disabled = changingAvatar;
+  $('avatarVal').textContent = changingAvatar ? 'SAVING…' : p?.avatarMediaId ? 'CHANGE' : 'ADD';
+  $('avatarRemove').hidden = !p?.avatarMediaId;
   const blocked = 'Notification' in window && Notification.permission === 'denied';
   $('notifyBtn').setAttribute('aria-checked', String(!!S.notify && !blocked));
   $('notifyNote').textContent = blocked ? 'blocked in the browser settings' : 'even when Ember is closed · do not disturb mutes';
@@ -1573,7 +1632,12 @@ document.addEventListener('visibilitychange', () => {
 });
 
 applyTheme(store.get('ember.theme') || (matchMedia('(prefers-color-scheme: light)').matches ? 'paper' : 'amber'));
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+if ('serviceWorker' in navigator) {
+  const hadController = !!navigator.serviceWorker.controller;
+  if (hadController) navigator.serviceWorker.addEventListener('controllerchange',
+    () => toast('Ember updated. Reload to use the new features.'), { once: true });
+  navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).catch(() => {});
+}
 (async () => {
   if (!S.token) { showLogin(); return; }
   S.me = store.get('ember.user');
