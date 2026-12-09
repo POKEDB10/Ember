@@ -295,7 +295,33 @@ function allowControl(last, type, now) {
   return true;
 }
 
+/** Keep sending fresh timestamps even when the relay has stopped returning probes. */
+function trackRelayProbe(pending, time, users) {
+  if (!users.length) return false;
+  if (pending.size >= 40) pending.delete(pending.keys().next().value);
+  pending.set(time, new Set(users));
+  return true;
+}
+
+/** Each peer can answer a probe once. A newer answer clears that peer's older probes. */
+function acceptRelayProbe(pending, time, user) {
+  if (!pending.get(time)?.has(user)) return false;
+  for (const [sent, users] of pending) {
+    users.delete(user);
+    if (!users.size) pending.delete(sent);
+    if (sent === time) break;
+  }
+  return true;
+}
+
+function groupRelayPing(samples, now) {
+  const times = samples.filter((sample) => sample && ((now - sample.at) >>> 0) < 3500)
+    .map((sample) => sample.rtt).sort((a, b) => a - b);
+  return times[Math.floor((times.length - 1) / 2)];
+}
+
 if (typeof module !== 'undefined') {
   module.exports = { AC, LADDER, QUALITY, qualityFor, pickVoiceCodec, peerDecodes, adpcmEncode, adpcmDecode, makeResampler,
-    rungAtMost, rungAtLeast, relayLimit, directLimit, directBitrate, Ladder, relayTrouble, parseControl, allowControl, queueGuard, GUARD };
+    rungAtMost, rungAtLeast, relayLimit, directLimit, directBitrate, Ladder, relayTrouble, parseControl, allowControl, queueGuard, GUARD,
+    trackRelayProbe, acceptRelayProbe, groupRelayPing };
 }

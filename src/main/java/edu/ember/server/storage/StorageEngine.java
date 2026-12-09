@@ -35,6 +35,7 @@ public interface StorageEngine extends AutoCloseable {
     Optional<Message> findByClientMsgId(String clientMsgId) throws IOException;
     void saveGroup(GroupChat group) throws IOException;
     Optional<GroupChat> findGroup(String groupId) throws IOException;
+    List<GroupChat> groupsFor(String userId) throws IOException;
     void saveProfile(UserProfile profile) throws IOException;
     Optional<UserProfile> findProfile(String userId) throws IOException;
     void setFollow(String followerId, String followedId, boolean following) throws IOException;

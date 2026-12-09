@@ -96,6 +96,7 @@
       </span>
     </header>
     <div id="searchBar" class="row pad" hidden><input id="search" type="search" placeholder="find in chat…" aria-label="Find in chat"></div>
+    <div id="chatCall" class="chat-call" hidden></div>
     <button id="pinBar" class="pinbar" hidden></button>
     <div id="polls" class="polls"></div>
     <div id="content" class="content" aria-live="polite"></div>
@@ -115,6 +116,7 @@
 </div>
 <section id="callBox" class="window callbox" hidden role="dialog" aria-label="Call">
   <header class="titlebar"><span id="callTitle" class="ellipsis">▣ CALL</span><span class="tools"><span id="callInfo" class="dim"></span>
+    <button id="callChat" class="icon" type="button">Chat</button>
     <button id="callFull" class="icon" title="Full screen" aria-label="Full screen" aria-pressed="false">⛶</button></span></header>
   <div id="callStage" class="callstage">
     <div id="callTiles" class="tiles"></div>

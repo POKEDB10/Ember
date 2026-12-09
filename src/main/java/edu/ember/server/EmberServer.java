@@ -72,6 +72,7 @@ public final class EmberServer implements AutoCloseable {
     private final SessionStore sessions = new SessionStore();
     /** Voice and video calls: the server rings and connects, the media itself is end-to-end encrypted. */
     private final CallRegistry<ConnectionHandler> callRegistry = new CallRegistry<>();
+    private long callActivitySequence;
     private final java.util.concurrent.ConcurrentMap<String, TokenBucket> callBuckets =
             new java.util.concurrent.ConcurrentHashMap<>();
     /** STUN/TURN servers handed to browsers for direct (lowest-delay) calls; JSON, set by EMBER_ICE_SERVERS. */
@@ -736,6 +737,11 @@ public final class EmberServer implements AutoCloseable {
                 send(item);
                 upToGlobalSequence = Math.max(upToGlobalSequence, item.correlationId());
             }
+            // Groups with calls or polls still need to appear when no messages were in the delta.
+            for (GroupChat group : storage.groupsFor(userId)) {
+                send(edu.ember.common.protocol.FrameFactory.event(
+                        edu.ember.common.protocol.WireOpcodes.EVT_GROUP_UPDATE, 0, groupFields(group)));
+            }
             send(edu.ember.common.protocol.FrameFactory.event(
                     edu.ember.common.protocol.WireOpcodes.EVT_SYNC_DONE, 0,
                     java.util.Map.of("upToGlobalSeq", Long.toString(upToGlobalSequence),
@@ -1037,8 +1043,18 @@ public final class EmberServer implements AutoCloseable {
                 ringCall(frame.correlationId(), fields);
                 return;
             }
+            if (kind.equals("activity")) {
+                String conversation = fields.required("convId");
+                if (conversation.startsWith("grp:")) {
+                    groupService.requireMember(userId, conversation.substring(4));
+                } else {
+                    requireDirectConversationAccess(conversation, userId);
+                }
+                send(callActivity(conversation));
+                return;
+            }
             var call = callRegistry.find(fields.required("callId"));
-            if (call == null || (!call.caller.equals(userId) && !call.invited.contains(userId))) {
+            if (call == null || (!call.group && !call.caller.equals(userId) && !call.invited.contains(userId))) {
                 if (kind.equals("end") || kind.equals("decline")) {
                     return; // hanging up a call that is over looks like any other hang-up
                 }
@@ -1050,14 +1066,15 @@ public final class EmberServer implements AutoCloseable {
                     if (call.group) {
                         // Only this person stops ringing; the call goes on for the others.
                         sendToUser(userId, callEvent(call, "end", java.util.Map.of("reason", "declined")), this);
-                    } else if (call.deviceOf(userId) == null) {
+                    } else if (call.deviceOf(userId) == null && call.state() == CallRegistry.State.RINGING) {
                         leaveCall(call, call.caller, "declined", this);
                     }
                 }
                 case "end" -> {
                     if (call.deviceOf(userId) == this) {
                         leaveCall(call, userId, "ended", this);
-                    } else if (!call.group && call.deviceOf(userId) == null) {
+                    } else if (!call.group && call.deviceOf(userId) == null
+                            && call.state() == CallRegistry.State.RINGING) {
                         leaveCall(call, call.caller, "declined", this);
                     }
                 }
@@ -1133,6 +1150,8 @@ public final class EmberServer implements AutoCloseable {
                 edu.ember.common.exceptions.EmberException {
             if (call.group) {
                 groupService.requireMember(userId, call.conversationId.substring(4)); // still a member now
+            } else {
+                requireDirectConversationAccess(call.conversationId, userId);
             }
             if (callRegistry.join(call.id, userId, this) == null) {
                 throw new edu.ember.common.exceptions.ResourceNotFoundException("The call has ended");
@@ -1157,6 +1176,7 @@ public final class EmberServer implements AutoCloseable {
             }
             // Stop the ringing on this person's other devices.
             sendToUser(userId, callEvent(call, "end", java.util.Map.of("reason", "elsewhere")), this);
+            publishCallActivity(call.conversationId);
         }
 
         private void ringCall(long correlationId, MapFields fields) throws IOException,
@@ -1184,6 +1204,10 @@ public final class EmberServer implements AutoCloseable {
             boolean reachable = callDevices(first).size() > 0 && !"dnd".equals(statuses.get(first));
             var call = callRegistry.ring(userId, this, conversationId, invited, video, reachable);
             if (call == null) {
+                if (callRegistry.activeIn(conversationId) != null) {
+                    send(callActivity(conversationId));
+                    throw new edu.ember.common.exceptions.ValidationException("Join the call already in this chat");
+                }
                 throw new edu.ember.common.exceptions.ValidationException("You are already in a call");
             }
             // Offline, hidden, do not disturb or busy callees get a phantom call: the caller hears the
@@ -1194,6 +1218,7 @@ public final class EmberServer implements AutoCloseable {
             if (call.phantom) {
                 pushIfAway(first, title, video ? "Missed video call" : "Missed call", conversationId, "call");
             } else {
+                publishCallActivity(conversationId);
                 var ring = callEvent(call, "ring", java.util.Map.of("from", userId, "convId", conversationId,
                         "video", Boolean.toString(video), "group", Boolean.toString(call.group)));
                 for (String person : invited) {
@@ -1209,6 +1234,7 @@ public final class EmberServer implements AutoCloseable {
                     }
                 }
             }
+            if (call.group) { return; }
             java.util.concurrent.CompletableFuture.delayedExecutor(CallRegistry.RING_TIMEOUT_MS,
                     java.util.concurrent.TimeUnit.MILLISECONDS).execute(() -> {
                         var expired = callRegistry.expire(call.id);
@@ -1219,6 +1245,7 @@ public final class EmberServer implements AutoCloseable {
                                 for (String person : expired.invited) {
                                     sendCallEnd(expired, person, "missed");
                                 }
+                                publishCallActivity(expired.conversationId);
                             }
                         }
                     });
@@ -1670,6 +1697,7 @@ public final class EmberServer implements AutoCloseable {
             int[][] votes;
             synchronized (poll) {
                 fields.put("closed", Boolean.toString(poll.closed()));
+                if (poll.closed()) { fields.put("closedAt", Long.toString(poll.closedAtMs())); }
                 totals = poll.totals();
                 votes = poll.voteMatrix();
             }
@@ -2301,8 +2329,14 @@ public final class EmberServer implements AutoCloseable {
      */
     private void leaveCall(CallRegistry.Call<ConnectionHandler> call, String who, String reason,
                            ConnectionHandler initiator) {
-        var before = call.participants();
-        boolean over = callRegistry.leave(call, who);
+        java.util.Map<String, ConnectionHandler> before;
+        boolean over;
+        synchronized (callRegistry) {
+            if (callRegistry.find(call.id) != call) { return; }
+            before = call.participants();
+            if (!before.containsKey(who)) { return; }
+            over = callRegistry.leave(call, who);
+        }
         for (var entry : before.entrySet()) {
             if (!entry.getKey().equals(who)) {
                 sendToDevice(entry.getValue(), over ? callEvent(call, "end", java.util.Map.of("reason", reason))
@@ -2318,6 +2352,25 @@ public final class EmberServer implements AutoCloseable {
             }
         }
         sendToUser(who, callEvent(call, "end", java.util.Map.of("reason", reason)), initiator);
+        if (!call.phantom) { publishCallActivity(call.conversationId); }
+    }
+
+    private edu.ember.common.protocol.WireFrame callActivity(String conversationId) {
+        synchronized (callRegistry) {
+            var active = callRegistry.activeIn(conversationId);
+            return edu.ember.common.protocol.FrameFactory.event(
+                    edu.ember.common.protocol.WireOpcodes.EVT_CALL_ACTIVITY, 0,
+                    java.util.Map.of("convId", conversationId,
+                            "sequence", Long.toString(++callActivitySequence),
+                            "callId", active == null ? "" : active.id,
+                            "count", active == null ? "0" : Integer.toString(active.participants().size()),
+                            "video", Boolean.toString(active != null && active.video)));
+        }
+    }
+
+    private void publishCallActivity(String conversationId) {
+        var event = callActivity(conversationId);
+        for (String person : participantsOf(conversationId)) { sendToUser(person, event, null); }
     }
 
     private static void sendToDevice(ConnectionHandler device, edu.ember.common.protocol.WireFrame event) {

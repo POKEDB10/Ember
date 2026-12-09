@@ -252,6 +252,10 @@ public final class WalStorageEngine implements StorageEngine {
         return state.findGroup(groupId);
     }
 
+    @Override public synchronized List<GroupChat> groupsFor(String userId) throws IOException {
+        return state.groupsFor(userId);
+    }
+
     @Override public synchronized void saveProfile(UserProfile profile) throws IOException {
         Map<String, String> fields = new HashMap<>();
         fields.put("userId", profile.userId()); fields.put("displayName", profile.displayName());
@@ -373,8 +377,9 @@ public final class WalStorageEngine implements StorageEngine {
     @Override public synchronized void closePoll(String pollId) throws IOException {
         PollData poll = state.findPoll(pollId).orElseThrow(() -> new IOException("Poll not found"));
         if (poll.closed()) { return; }
-        appendRecord(POLL_CLOSE, Map.of("pollId", pollId));
-        state.closePoll(pollId);
+        long when = System.currentTimeMillis();
+        appendRecord(POLL_CLOSE, Map.of("pollId", pollId, "closedAt", Long.toString(when)));
+        state.closePoll(pollId, when);
     }
 
     @Override public synchronized java.util.Set<String> contactsOf(String userId) throws IOException {
@@ -747,7 +752,7 @@ public final class WalStorageEngine implements StorageEngine {
             state.votePoll(fields.get("pollId"), fields.get("userId"),
                     Integer.parseInt(fields.get("option")));
         } else if (record.type() == POLL_CLOSE) {
-            state.closePoll(fields.get("pollId"));
+            state.closePoll(fields.get("pollId"), Long.parseLong(fields.getOrDefault("closedAt", "0")));
         } else if (record.type() == PUSH_SUBSCRIPTION) {
             state.savePushSubscription(new edu.ember.common.model.PushSubscription(fields.get("userId"),
                     fields.get("endpoint"), fields.get("p256dh"), fields.get("auth")),

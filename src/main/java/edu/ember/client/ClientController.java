@@ -762,7 +762,9 @@ public final class ClientController implements AutoCloseable {
             PollData poll = new PollData(fields.get("pollId"), fields.get("groupId"),
                     fields.get("question"), options, members, fields.getOrDefault("creator", ""));
             votes.forEach(poll::vote);
-            if (Boolean.parseBoolean(fields.get("closed"))) { poll.close(); }
+            if (Boolean.parseBoolean(fields.get("closed"))) {
+                poll.close(Long.parseLong(fields.getOrDefault("closedAt", "0")));
+            }
             model.setPoll(poll);
         } else if (frame.opcode() == WireOpcodes.EVT_ADMIN_DATA) {
             int reportCount = Integer.parseInt(fields.getOrDefault("report.n", "0"));

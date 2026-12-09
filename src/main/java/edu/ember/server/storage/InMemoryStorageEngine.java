@@ -176,6 +176,12 @@ public final class InMemoryStorageEngine implements StorageEngine {
                 group.name(), group.description(), group.members()));
     }
 
+    @Override public synchronized List<GroupChat> groupsFor(String userId) {
+        return groups.values().stream().filter(group -> group.contains(userId))
+                .map(group -> new GroupChat(group.groupId(), group.name(), group.description(), group.members()))
+                .toList();
+    }
+
     @Override public synchronized void saveProfile(UserProfile profile) {
         profiles.put(profile.userId(), profile);
     }
@@ -282,9 +288,13 @@ public final class InMemoryStorageEngine implements StorageEngine {
     }
 
     @Override public synchronized void closePoll(String pollId) throws IOException {
+        closePoll(pollId, System.currentTimeMillis());
+    }
+
+    synchronized void closePoll(String pollId, long when) throws IOException {
         PollData poll = polls.get(pollId);
         if (poll == null) { throw new IOException("Poll not found"); }
-        poll.close();
+        poll.close(when);
     }
 
     @Override public synchronized void saveMedia(MediaAsset asset) { media.put(asset.mediaId(), asset); }

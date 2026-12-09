@@ -9,6 +9,22 @@ const q = require('../../main/resources/web/quality.js');
 
 const root = path.join(__dirname, '..', '..', '..');
 
+test('relay probes keep fresh timestamps and accept each peer response once', () => {
+  const pending = new Map();
+  for (let time = 1; time <= 45; time++) assert.ok(q.trackRelayProbe(pending, time, ['a', 'b']));
+  assert.strictEqual(pending.size, 40);
+  assert.ok(!pending.has(1) && pending.has(45));
+  assert.ok(q.acceptRelayProbe(pending, 45, 'a'));
+  assert.ok(!q.acceptRelayProbe(pending, 45, 'a'));
+  assert.ok(!q.acceptRelayProbe(pending, 44, 'a'));
+  assert.ok(q.acceptRelayProbe(pending, 44, 'b'));
+  assert.ok(q.acceptRelayProbe(pending, 45, 'b'));
+  assert.strictEqual(pending.size, 0);
+  assert.strictEqual(q.groupRelayPing([
+    { at: 4000, rtt: 55 }, { at: 4100, rtt: 70 }, { at: 4100, rtt: 900 }, { at: 0, rtt: 1 }
+  ], 4200), 70);
+});
+
 test('ADPCM matches the shared vectors byte for byte (16 and 32 kHz)', () => {
   const lines = fs.readFileSync(path.join(root, 'src/test/resources/adpcm-vectors.txt'), 'utf8')
     .split(/\r?\n/).filter((line) => line && !line.startsWith('#'));

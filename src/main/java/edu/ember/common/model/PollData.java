@@ -12,7 +12,7 @@ public final class PollData {
     private final List<String> memberIds;
     private final String creatorUserId;
     private final int[][] voteMatrix;
-    private boolean closed;
+    private long closedAtMs = -1;
 
     public PollData(String pollId, String groupId, String question, List<String> options,
             List<String> memberIds) {
@@ -39,8 +39,11 @@ public final class PollData {
     public List<String> options() { return options; }
     public List<String> memberIds() { return memberIds; }
     public String creatorUserId() { return creatorUserId; }
-    public synchronized boolean closed() { return closed; }
-    public synchronized void close() { closed = true; }
+    public synchronized boolean closed() { return closedAtMs >= 0; }
+    public synchronized long closedAtMs() { return closedAtMs; }
+    public synchronized void close(long when) {
+        if (!closed()) { closedAtMs = when; }
+    }
 
     public boolean canClose(String userId, UserRole role) {
         return role != null && (role == UserRole.MODERATOR || creatorUserId.equals(userId));
@@ -53,7 +56,7 @@ public final class PollData {
     }
 
     public synchronized void vote(String userId, int optionIndex) {
-        if (closed) {
+        if (closed()) {
             throw new IllegalStateException("Poll is closed");
         }
         int row = memberIds.indexOf(userId);

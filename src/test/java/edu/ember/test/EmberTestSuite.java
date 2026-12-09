@@ -1886,7 +1886,13 @@ public final class EmberTestSuite {
                         "Encrypted call packet was not forwarded byte for byte with its sender");
 
                 callCommand(bob, 3, Map.of("kind", "end", "callId", callId));
-                assertEquals("ended", wsFields(alice, WireOpcodes.EVT_CALL).get("reason"), "Hang-up did not reach caller");
+                assertEquals("left", wsCallKind(alice, "left").get("kind"), "Leaving closed the other person's call");
+                callCommand(bob, 33, Map.of("kind", "accept", "callId", callId));
+                assertEquals("alice", wsCallKind(bob, "roster").get("user.0"), "Could not rejoin the direct call");
+                wsCallKind(alice, "joined");
+                callCommand(bob, 34, Map.of("kind", "end", "callId", callId));
+                wsCallKind(alice, "left");
+                callCommand(alice, 35, Map.of("kind", "end", "callId", callId));
                 callCommand(alice, 6, Map.of("kind", "key", "callId", callId, "to", "bob", "data", "late"));
                 assertEquals("404", wsFields(alice, WireOpcodes.EVT_ERROR).get("code"), "A finished call accepted signals");
 
@@ -1930,11 +1936,20 @@ public final class EmberTestSuite {
                     assertEquals("left", left.get("kind"), "The call ended when one of three left");
                     assertEquals("bob", left.get("userId"), "The wrong person was reported as leaving");
                     callCommand(dave, 45, Map.of("kind", "end", "callId", groupCall));
+                    assertEquals("dave", wsCallKind(alice, "left").get("userId"),
+                            "The group call ended with one person still in it");
+                    callCommand(bob, 46, Map.of("kind", "activity", "convId", "grp:" + groupId));
+                    Map<String, String> waiting;
+                    do {
+                        waiting = wsFields(bob, WireOpcodes.EVT_CALL_ACTIVITY);
+                    } while (!"1".equals(waiting.get("count")));
+                    assertEquals(groupCall, waiting.get("callId"), "The remaining call was not advertised");
+                    callCommand(alice, 47, Map.of("kind", "end", "callId", groupCall));
                     Map<String, String> over;
                     do {
-                        over = wsFields(alice, WireOpcodes.EVT_CALL);
-                    } while (!"end".equals(over.get("kind")));
-                    assertEquals(groupCall, over.get("callId"), "The last person was not told the call ended");
+                        over = wsFields(bob, WireOpcodes.EVT_CALL_ACTIVITY);
+                    } while (!"0".equals(over.get("count")));
+                    assertEquals("", over.get("callId"), "The last departure did not remove the call");
                 }
 
                 wsSend(bob.out(), FrameFactory.command(WireOpcodes.CMD_USER_BLOCK, 4,
@@ -3021,6 +3036,7 @@ public final class EmberTestSuite {
         assertTrue(first.votePoll("poll-1", "bob", 1), "Open legacy poll rejected a vote");
         assertTrue(poll.canClose("alice", UserRole.MODERATOR), "A moderator cannot close a legacy poll");
         first.closePoll("poll-1");
+        long closedAt = poll.closedAtMs();
         first.closePoll("poll-1");
         first.setPostLike(post.postId(), "bob", true);
         first.addComment(new PostComment("comment-1", post.postId(), "bob", "مرحبا 🌋", 102));
@@ -3051,6 +3067,8 @@ public final class EmberTestSuite {
                 "Poll and vote were not restored from WAL");
         assertTrue(recovered.findPoll("poll-1").orElseThrow().closed(),
                 "Closed poll reopened after WAL replay");
+        assertEquals(closedAt, recovered.findPoll("poll-1").orElseThrow().closedAtMs(),
+                "The time used to place the poll result in chat was lost");
         assertFalse(recovered.votePoll("poll-1", "bob", 0), "Replayed closed poll accepted a vote");
         assertTrue(recovered.followStatus("charlie", "alice").isEmpty(),
                 "Blocking did not clear a pending follow in recovered state");

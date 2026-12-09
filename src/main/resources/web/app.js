@@ -15,7 +15,8 @@ const OP = {
   AUTH_OK: 0x40, PONG: 0x41, ACK: 0x42, DELIVER: 0x43, RECEIPT_UPDATE: 0x44, UPDATE: 0x45,
   TYPING_EVT: 0x46, PRESENCE: 0x47, SYNC_ITEM: 0x48, SYNC_DONE: 0x49, HISTORY: 0x4A,
   GROUP_UPDATE: 0x4B, MEDIA_OK: 0x50, FEED_PAGE: 0x52, PROFILE_DATA: 0x53, NOTIFY: 0x54,
-  STORY_UPDATE: 0x55, POLL_UPDATE: 0x57, CALL_EVT: 0x58, CALL_MEDIA_EVT: 0x59, KEYS: 0x5A, KEYS_CHANGED: 0x5B, ERROR: 0x70,
+  STORY_UPDATE: 0x55, POLL_UPDATE: 0x57, CALL_EVT: 0x58, CALL_MEDIA_EVT: 0x59, KEYS: 0x5A, KEYS_CHANGED: 0x5B,
+  CALL_ACTIVITY: 0x5D, ERROR: 0x70,
 };
 const MAGIC = 0x454D4252, HEADER = 18;
 const utf8 = new TextEncoder(), unutf8 = new TextDecoder();
@@ -85,9 +86,9 @@ function h(tag, props = {}, ...kids) {
   return el;
 }
 
-const pollToggle = h('button', { type: 'button', class: 'pinbar', hidden: true,
-  'aria-controls': 'polls', 'aria-expanded': 'true' }, 'Hide polls');
-$('polls').before(pollToggle);
+const pollToggle = h('button', { type: 'button', class: 'icon small', hidden: true,
+  'aria-controls': 'polls', 'aria-expanded': 'false' }, 'Polls');
+$('pollBtn').after(pollToggle);
 
 function toast(text) {
   const t = $('toast');
@@ -226,7 +227,7 @@ function handle({ op, corr, f }) {
     case OP.TYPING_EVT: onTyping(f); break;
     case OP.PRESENCE: onPresence(f); break;
     case OP.GROUP_UPDATE: {
-      const c = conv('grp:' + f.groupId);
+      const c = conv('grp:' + f.groupId, false);
       c.name = f.groupName;
       const members = Array.from({ length: +f['member.n'] }, (_, i) => f['member.' + i]);
       if (members.length !== c.members?.length || members.some((member) => !c.members.includes(member))) e2e.keys.delete(c.id);
@@ -249,6 +250,7 @@ function handle({ op, corr, f }) {
       break;
     case OP.NOTIFY: if (!corr) onNotice(f); break;
     case OP.CALL_EVT: if (!corr) onCallEvent(f); break; // replies go to the waiting request
+    case OP.CALL_ACTIVITY: onCallActivity(f); break;
     case OP.ERROR:
       if (corr && corr === S.pendingAuth) {
         if (S.me) { const user = S.me; S.me = null; S.token = null; store.set('ember.token', null); cache.clear(user); showLogin(); }
@@ -281,6 +283,8 @@ function onAuth(f) {
   S.asked.clear();
   for (const c of S.convs.values()) c.infoAsked = false;
   if (S.active?.startsWith('grp:')) conv(S.active);
+  if (typeof onCallActivity === 'function') callActivities.clear();
+  if (S.active) send(OP.CALL, { kind: 'activity', convId: S.active });
   // The server remembers a status set on another device; otherwise restore this device's choice.
   if (f.status && f.status !== 'online' && f.status !== 'idle') setMyStatus(f.status, false);
   else if (S.myStatus !== 'online') send(OP.STATUS_SET, { status: S.myStatus });
@@ -357,13 +361,13 @@ function onNotice(f) {
 }
 
 // ---- model helpers ----
-function conv(id) {
+function conv(id, fetchInfo = true) {
   let c = S.convs.get(id);
   if (!c) {
     c = { id, name: null, msgs: new Map(), unread: 0, members: null };
     S.convs.set(id, c);
   }
-  if (id.startsWith('grp:') && S.me && !c.infoAsked) { c.infoAsked = true; send(OP.GROUP_INFO, { groupId: id.slice(4) }); }
+  if (fetchInfo && id.startsWith('grp:') && S.me && !c.infoAsked) { c.infoAsked = true; send(OP.GROUP_INFO, { groupId: id.slice(4) }); }
   return c;
 }
 
@@ -596,8 +600,9 @@ const sizeText = (bytes) => (bytes < 1048576 ? Math.max(1, Math.round(bytes / 10
 function share(kind) {
   const story = kind === 'story';
   let picked = null; // { file, isVideo, url, posterBlob?, duration? }
+  let selection = 0;
   const preview = h('div', { class: 'drop', tabIndex: 0, role: 'button', 'aria-label': 'Choose a photo or video' },
-    h('span', { class: 'drop-icon' }, '⇪'), h('span', {}, 'CHOOSE A PHOTO OR VIDEO'), h('span', { class: 'dim small' }, 'or drop it here · video up to 60 s and 16 MB'));
+    h('span', { class: 'drop-icon' }, '⇪'), h('span', {}, 'CHOOSE A PHOTO OR VIDEO'), h('span', { class: 'dim small' }, 'drop or paste here · video up to 60 s and 16 MB'));
   const caption = h('textarea', { maxLength: 1000, rows: 3, placeholder: story ? 'say something (optional)' : 'write a caption…', 'aria-label': 'Caption' });
   const count = h('span', { class: 'sheet-count' }, '0 / 1000');
   caption.addEventListener('input', () => { count.textContent = caption.value.length + ' / 1000'; });
@@ -611,12 +616,13 @@ function share(kind) {
   const dlg = h('dialog', { class: 'window sheet postsheet', 'aria-label': story ? 'New story' : 'New post' },
     h('header', { class: 'titlebar' }, h('span', {}, story ? '▣ NEW STORY · 24 H' : '▣ NEW POST'), h('button', { type: 'button', class: 'icon', 'aria-label': 'Close', onclick: () => close() }, '×')), form);
   let busy = false;
-  const close = () => { if (busy) return; if (picked) URL.revokeObjectURL(picked.url); dlg.close(); dlg.remove(); };
+  const close = () => { if (busy) return; selection++; if (picked) URL.revokeObjectURL(picked.url); dlg.close(); dlg.remove(); };
   cancel.onclick = close;
   dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
 
   const choose = async (file) => {
-    if (!file) return;
+    if (!file || busy) return;
+    const choosing = ++selection;
     status.textContent = '';
     const isVideo = file.type.startsWith('video/') || /\.(mp4|m4v|mov|webm)$/i.test(file.name);
     if (picked) URL.revokeObjectURL(picked.url);
@@ -628,12 +634,14 @@ function share(kind) {
         const v = h('video', { src: url, muted: true, playsInline: true, preload: 'auto', controls: true, class: 'preview' });
         preview.replaceChildren(h('span', { class: 'dim' }, 'reading video…'));
         const { duration, posterBlob } = await videoFacts(v);
+        if (choosing !== selection) { URL.revokeObjectURL(url); return; }
         if (duration > VIDEO_MAX_SECONDS + 0.5) throw new Error('that video is ' + Math.round(duration) + ' s; the limit is 60 s.');
         picked = { file, isVideo, url, posterBlob, duration };
         preview.replaceChildren(v, h('span', { class: 'drop-tag' }, '▶ ' + Math.round(duration) + ' s · ' + sizeText(file.size)));
       } else {
         const im = h('img', { src: url, class: 'preview', alt: 'preview' });
         await im.decode();
+        if (choosing !== selection) { URL.revokeObjectURL(url); return; }
         picked = { file, isVideo, url };
         preview.replaceChildren(im, h('span', { class: 'drop-tag' }, 'PHOTO · tap to change'));
       }
@@ -642,8 +650,9 @@ function share(kind) {
       caption.focus();
     } catch (e) {
       URL.revokeObjectURL(url);
+      if (choosing !== selection) return;
       preview.classList.remove('filled');
-      preview.replaceChildren(h('span', { class: 'drop-icon' }, '⇪'), h('span', {}, 'CHOOSE A PHOTO OR VIDEO'), h('span', { class: 'dim small' }, 'or drop it here · video up to 60 s and 16 MB'));
+      preview.replaceChildren(h('span', { class: 'drop-icon' }, '⇪'), h('span', {}, 'CHOOSE A PHOTO OR VIDEO'), h('span', { class: 'dim small' }, 'drop or paste here · video up to 60 s and 16 MB'));
       status.textContent = '⚠ ' + (e.message || 'this file cannot be opened here');
     }
   };
@@ -658,6 +667,17 @@ function share(kind) {
   preview.ondragover = (e) => { e.preventDefault(); preview.classList.add('over'); };
   preview.ondragleave = () => preview.classList.remove('over');
   preview.ondrop = (e) => { e.preventDefault(); preview.classList.remove('over'); choose(e.dataTransfer.files[0]); };
+  dlg.addEventListener('paste', (e) => {
+    const files = [...(e.clipboardData?.files || [])];
+    if (!files.length) {
+      for (const item of e.clipboardData?.items || []) {
+        if (item.kind === 'file') files.push(item.getAsFile());
+      }
+    }
+    const file = files.find((f) => f && (/^(image|video)\//i.test(f.type)
+      || /\.(png|jpe?g|webp|gif|heic|mp4|m4v|mov|webm)$/i.test(f.name)));
+    if (file) { e.preventDefault(); choose(file); }
+  });
 
   form.onsubmit = async (e) => {
     e.preventDefault();
@@ -691,15 +711,25 @@ function videoFacts(v) {
   return new Promise((resolve, reject) => {
     const fail = () => reject(new Error('this browser cannot play that video. Export it as MP4 (H.264) and try again.'));
     const timer = setTimeout(fail, 15000);
+    let probing = false;
+    const seekPoster = () => { v.currentTime = Math.min(0.5, (v.duration || 1) / 2); };
     v.addEventListener('error', () => { clearTimeout(timer); fail(); }, { once: true });
-    v.addEventListener('loadeddata', () => { v.currentTime = Math.min(0.5, (v.duration || 1) / 2); }, { once: true });
-    v.addEventListener('seeked', () => {
+    v.addEventListener('loadeddata', () => {
+      probing = !Number.isFinite(v.duration);
+      if (probing) v.currentTime = 1e10; // some clipboard WebM recordings lack a duration header
+      else seekPoster();
+    }, { once: true });
+    const readPoster = () => {
+      if (probing && Number.isFinite(v.duration)) { probing = false; seekPoster(); return; }
+      v.removeEventListener('seeked', readPoster);
       clearTimeout(timer);
+      if (!Number.isFinite(v.duration)) { fail(); return; }
       const scale = Math.min(1, 1280 / Math.max(v.videoWidth, v.videoHeight));
       const c = h('canvas', { width: Math.max(1, Math.round(v.videoWidth * scale)), height: Math.max(1, Math.round(v.videoHeight * scale)) });
       c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
       c.toBlob((b) => (b ? resolve({ duration: v.duration, posterBlob: b }) : fail()), 'image/jpeg', 0.85);
-    }, { once: true });
+    };
+    v.addEventListener('seeked', readPoster);
   });
 }
 
@@ -907,6 +937,8 @@ function renderHeader() {
   }
   $('searchBtn').hidden = $('starBtn').hidden = !c;
   $('pollBtn').hidden = $('addMember').hidden = !group;
+  pollToggle.hidden = !group;
+  if (typeof renderChatCall === 'function') renderChatCall(c);
   $('callBtn').hidden = $('videoBtn').hidden = !c; // direct and group calls
   $('composer').hidden = !c;
   if (!c) { $('searchBar').hidden = true; $('pinBar').hidden = true; pollToggle.hidden = true; $('polls').replaceChildren(); $('typing').textContent = ''; $('replyBar').hidden = true; }
@@ -940,10 +972,10 @@ function renderMessages() {
   renderPins(c);
   const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
   const q = S.query.toLowerCase();
-  const all = sorted(c).filter((m) => (!q || m.body.toLowerCase().includes(q)) && (!S.starredOnly || m.starred));
+  const all = chatTimeline(c, q);
   // Only the newest slice is in the DOM, so huge histories stay light on memory.
   const shown = all.slice(-S.window);
-  const nodes = shown.map((m) => messageNode(c, m));
+  const nodes = shown.map((entry) => entry.poll ? pollNode(c, entry.poll) : messageNode(c, entry));
   if (all.length > shown.length) {
     nodes.unshift(h('button', { class: 'more', onclick: () => { S.window += 150; renderMessages(); } }, '▲ earlier (' + (all.length - shown.length) + ')'));
   }
@@ -955,6 +987,20 @@ function renderMessages() {
   for (const m of shown) {
     if (m.unreadPending && !document.hidden) { m.unreadPending = false; send(OP.RECEIPT, { convId: m.conv, clientMsgId: m.id, status: 'READ' }); }
   }
+}
+
+function chatTimeline(c, q) {
+  const messages = sorted(c).filter((m) => (!q || m.body.toLowerCase().includes(q)) && (!S.starredOnly || m.starred));
+  if (S.starredOnly) return messages;
+  const results = chatPolls(c).filter((p) => p.closed === 'true' && (!q || p.question.toLowerCase().includes(q)))
+    .map((poll) => ({ poll, ts: +poll.closedAt || 0 })).sort((a, b) => a.ts - b.ts);
+  const timeline = [];
+  let index = 0;
+  for (const message of messages) {
+    while (index < results.length && results[index].ts <= message.ts) timeline.push(results[index++]);
+    timeline.push(message);
+  }
+  return timeline.concat(results.slice(index));
 }
 
 /** Long messages show one short segment and a single "Read more" button. */
@@ -1033,16 +1079,23 @@ function renderPins(c) {
   };
 }
 
+function chatPolls(c) {
+  return [...S.polls.values()].filter((p) => 'grp:' + p.groupId === c.id);
+}
+
 function renderPolls(c) {
-  const polls = [...S.polls.values()].filter((p) => 'grp:' + p.groupId === c.id);
-  const hidden = S.hiddenPolls.has(c.id);
+  const polls = chatPolls(c).filter((p) => p.closed !== 'true');
+  const hidden = !polls.length || S.hiddenPolls.has(c.id);
   const panel = $('polls');
-  pollToggle.hidden = !polls.length;
-  pollToggle.textContent = hidden ? 'Show polls (' + polls.length + ')' : 'Hide polls';
+  pollToggle.textContent = (hidden ? '▸' : '▾') + ' Polls';
+  pollToggle.title = hidden ? 'Show polls' : 'Hide polls';
+  pollToggle.setAttribute('aria-label', pollToggle.title);
   pollToggle.setAttribute('aria-expanded', String(!hidden));
   panel.hidden = hidden;
-  if (hidden) { panel.replaceChildren(); return; }
-  panel.replaceChildren(...polls.map((p) => {
+  panel.replaceChildren(...(hidden ? [] : polls.map((p) => pollNode(c, p))));
+}
+
+function pollNode(c, p) {
     const members = Array.from({ length: +p['member.n'] }, (_, i) => p['member.' + i]);
     const myVote = p['vote.' + members.indexOf(S.me)];
     const totals = Array.from({ length: +p['option.n'] }, (_, i) => +p['total.' + i]);
@@ -1056,16 +1109,18 @@ function renderPolls(c) {
         send(OP.POLL_CLOSE, { pollId: p.pollId });
       } }, 'Close poll') : h('span', { class: 'dim small' },
         p.creator ? 'Creator or moderator can close' : 'Moderator can close');
-    return h('div', { class: 'poll' }, h('div', { class: 'q' }, h('span', {}, '📊 ' + p.question), action),
+    return h('div', { class: 'poll' + (closed ? ' poll-result' : '') },
+      h('div', { class: 'q' }, h('span', {}, '📊 ' + p.question), action),
       ...totals.map((n, i) => {
         const bar = h('span', { class: 'bar' });
         bar.style.width = Math.round((100 * n) / sum) + '%';
-        return h('button', { class: 'opt' + (myVote === String(i) ? ' chosen' : ''),
-          disabled: closed,
-          onclick: () => send(OP.POLL_VOTE, { pollId: p.pollId, option: i }) }, bar,
-        h('span', { class: 'lbl' }, p['option.' + i]), h('span', { class: 'n' }, String(n)));
+        const label = h('span', { class: 'lbl' }, p['option.' + i]);
+        const total = h('span', { class: 'n' }, String(n));
+        const style = 'opt' + (myVote === String(i) ? ' chosen' : '');
+        if (closed) return h('div', { class: style }, bar, label, total);
+        return h('button', { class: style, onclick: () => send(OP.POLL_VOTE, { pollId: p.pollId, option: i }) },
+          bar, label, total);
       }));
-  }));
 }
 
 function renderTyping() {
@@ -1400,6 +1455,7 @@ function openChat(id) {
   S.active = id; S.window = 150; S.replyTo = null; S.starredOnly = false; S.pinIndex = 0;
   $('starBtn').setAttribute('aria-pressed', 'false'); $('replyBar').hidden = true;
   const c = conv(id);
+  send(OP.CALL, { kind: 'activity', convId: id });
   c.unread = 0;
   setTab('chats');
   setView('chat', id);
@@ -1598,6 +1654,7 @@ $('pollBtn').onclick = async () => {
 pollToggle.onclick = () => {
   const c = S.convs.get(S.active);
   if (!c) return;
+  if (!chatPolls(c).some((p) => p.closed !== 'true')) { toast('No open polls'); return; }
   if (!S.hiddenPolls.delete(c.id)) S.hiddenPolls.add(c.id);
   renderPolls(c);
 };

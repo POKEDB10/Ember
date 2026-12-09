@@ -135,6 +135,10 @@ input:focus, textarea:focus, button:focus-visible { outline: 2px dashed var(--ac
 .poll .opt .lbl, .poll .opt .n { position: relative; }
 .poll .opt.chosen { border-color: var(--accent); }
 .poll .opt.chosen .lbl::before { content: "▶ "; color: var(--accent); }
+.poll-result { align-self: flex-start; width: min(100%, 440px); padding: 8px 10px; border: 2px solid var(--line); background: var(--raised); }
+.poll-result .opt { padding: 3px 8px; }
+.chat-call { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; padding: 6px 12px; border-bottom: 2px solid var(--line); background: var(--raised); }
+.chat-call button { padding: 2px 8px; }
 
 .post { border: 2px solid var(--line); background: var(--raised); box-shadow: 4px 4px 0 var(--line); padding: 10px; display: flex; flex-direction: column; gap: 8px; width: min(100%, 560px); align-self: center; }
 .post header { display: flex; justify-content: space-between; gap: 8px; }

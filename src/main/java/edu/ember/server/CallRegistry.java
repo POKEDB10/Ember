@@ -55,6 +55,7 @@ public final class CallRegistry<D> {
             this.video = video;
             this.group = group;
             this.phantom = phantom;
+            if (group) { state = State.ACTIVE; }
             participants.put(caller, callerDevice);
         }
 
@@ -78,6 +79,7 @@ public final class CallRegistry<D> {
 
     private final SecureRandom random = new SecureRandom();
     private final Map<String, Call<D>> calls = new ConcurrentHashMap<>();
+    private final Map<String, Call<D>> conversationCalls = new ConcurrentHashMap<>();
     private final Map<String, String> callOfUser = new ConcurrentHashMap<>();
     private final Map<D, Call<D>> callOfDevice = new ConcurrentHashMap<>();
 
@@ -93,11 +95,15 @@ public final class CallRegistry<D> {
         }
         boolean group = conversationId.startsWith("grp:");
         boolean phantom = !group && (!reachable || callOfUser.containsKey(invited.iterator().next()));
+        if (conversationCalls.containsKey(conversationId)) {
+            return null;
+        }
         byte[] bytes = new byte[18];
         random.nextBytes(bytes);
         Call<D> call = new Call<>(Base64.getUrlEncoder().withoutPadding().encodeToString(bytes),
                 conversationId, caller, callerDevice, invited, video, group, phantom);
         calls.put(call.id, call);
+        if (!phantom) { conversationCalls.put(conversationId, call); }
         callOfUser.put(caller, call.id);
         if (!group && !phantom) {
             callOfUser.put(call.callee(), call.id); // a ringing one-to-one callee is busy for others
@@ -106,16 +112,17 @@ public final class CallRegistry<D> {
         return call;
     }
 
-    /** An invited person joins on one device; null when the call is over, full or not theirs. */
+    /** Group membership is checked by the server; a direct call can only hold its two users. */
     public synchronized Call<D> join(String callId, String userId, D device) {
         Call<D> call = calls.get(callId);
-        if (call == null || call.phantom || !call.invited.contains(userId)) {
+        if (call == null || call.phantom
+                || (!call.group && !call.invited.contains(userId) && !call.caller.equals(userId))) {
             return null;
         }
         synchronized (call) {
             String busyWith = callOfUser.get(userId);
             if (call.participants.containsKey(userId) || (busyWith != null && !busyWith.equals(callId))
-                    || call.participants.size() >= MAX_PARTICIPANTS || (!call.group && call.state == State.ACTIVE)) {
+                    || call.participants.size() >= (call.group ? MAX_PARTICIPANTS : 2)) {
                 return null;
             }
             call.participants.put(userId, device);
@@ -127,8 +134,7 @@ public final class CallRegistry<D> {
     }
 
     /**
-     * Someone leaves. Returns true when that ended the whole call: always for one-to-one calls,
-     * and for group calls once at most one person is left (or the caller hangs up before anyone joined).
+     * Someone leaves. A connected call stays open until the last person leaves.
      */
     public synchronized boolean leave(Call<D> call, String userId) {
         D device;
@@ -141,7 +147,7 @@ public final class CallRegistry<D> {
             call.signals.remove(device);
         }
         callOfUser.remove(userId, call.id);
-        boolean over = !call.group || call.participants().size() <= 1;
+        boolean over = call.state == State.RINGING || call.participants().isEmpty();
         if (over) {
             remove(call);
         }
@@ -165,6 +171,10 @@ public final class CallRegistry<D> {
 
     public Call<D> find(String callId) {
         return calls.get(callId);
+    }
+
+    public Call<D> activeIn(String conversationId) {
+        return conversationCalls.get(conversationId);
     }
 
     /** The other devices of an answered call, for relaying one packet to everyone else. */
@@ -260,6 +270,7 @@ public final class CallRegistry<D> {
 
     private void remove(Call<D> call) {
         calls.remove(call.id);
+        conversationCalls.remove(call.conversationId, call);
         callOfUser.remove(call.caller, call.id);
         for (String invitee : call.invited) {
             callOfUser.remove(invitee, call.id);

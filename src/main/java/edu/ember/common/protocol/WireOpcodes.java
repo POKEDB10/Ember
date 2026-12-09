@@ -81,6 +81,7 @@ public final class WireOpcodes {
     public static final int EVT_KEYS_CHANGED = 0x5B;
     /** A one-time code was emailed, or an email was linked (the reply never says whether an account exists). */
     public static final int EVT_EMAIL = 0x5C;
+    public static final int EVT_CALL_ACTIVITY = 0x5D;
     public static final int EVT_ERROR = 0x70;
 
     private WireOpcodes() {

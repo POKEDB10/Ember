@@ -25,6 +25,7 @@ const PKT = { AUDIO: 1, VIDEO: 2, PING: 3, PONG: 4 };
 const VC = { VP8: 1, AVC: 2 };
 const VCODEC = { [VC.VP8]: 'vp8', [VC.AVC]: 'avc1.42001f' };
 let call = null;
+const callActivities = new Map();
 
 /** Per-device call settings: Hide my IP, quality mode (Auto / Max / Data saver), and the calls v2 switch. */
 const callPrefs = { hideIp: store.get('ember.hideIp') === '1', mode: store.get('ember.quality') || 'auto', v2: store.get('ember.callsV2') !== '0' };
@@ -36,18 +37,31 @@ const unb64 = (text) => urlKey(text);
 // ---- starting, answering, ending ----
 async function startCall(video) {
   const c = S.convs.get(S.active);
-  if (!c || call) return;
+  if (!c) return;
+  if (call) {
+    if (call.conv === c.id) $('callBox').hidden = false;
+    else toast('Leave your current call first.');
+    return;
+  }
+  const existing = callActivities.get(c.id);
+  if (existing?.callId) { joinChatCall(c, existing); return; }
   const group = c.id.startsWith('grp:');
-  call = newCall({ conv: c.id, group, video, role: 'caller', title: group ? title(c) : name(peer(c)) });
-  showCall((group ? 'calling ' : 'calling ') + call.title + '…');
+  const starting = call = newCall({ conv: c.id, group, video, role: 'caller', title: group ? title(c) : name(peer(c)) });
+  showCall('calling ' + call.title + '…');
   try {
     await getMedia(video);
-    if (!call) return;
-    const f = await request(OP.CALL, { kind: 'ring', convId: c.id, video: String(video) });
-    if (!call) return;
-    call.id = f.callId;
-    ringTone(true, false);
-  } catch (e) { endLocal(e.message === 'offline' ? 'you are offline' : e.message); }
+    if (call !== starting) return;
+    const f = await request(OP.CALL, { kind: 'ring', convId: c.id, video: String(video) }, OP.CALL_EVT);
+    if (call !== starting) { send(OP.CALL, { kind: 'end', callId: f.callId }); return; }
+    starting.id = f.callId;
+    if (group) {
+      setCallStatus('waiting for others…');
+      $('callBox').hidden = true;
+    } else ringTone(true, false);
+    renderHeader();
+  } catch (e) {
+    if (call === starting) endLocal(e.message === 'offline' ? 'you are offline' : e.message);
+  }
 }
 
 function newCall(fields) {
@@ -60,11 +74,20 @@ function newCall(fields) {
 async function onRing(f) {
   if (call) { send(OP.CALL, { kind: 'decline', callId: f.callId }); return; } // already on a call
   const group = f.group === 'true';
+  if (group) {
+    const text = (f.video === 'true' ? 'Video' : 'Voice') + ' call in ' + title2(f.convId);
+    if (document.hidden) systemNotify('Group call', text, f.convId);
+    else if (S.active !== f.convId) toast(text);
+    return;
+  }
   await ensureNames([f.from]);
+  const activity = callActivities.get(f.convId);
+  if (call || (activity && activity.callId !== f.callId)) return;
   call = newCall({ id: f.callId, conv: f.convId, video: f.video === 'true', role: 'callee', group,
     title: group ? title2(f.convId) : name(f.from) });
   const what = (call.video ? 'video' : 'voice') + (group ? ' group call · ' + call.title : ' call');
   showCall(name(f.from) + ' · ' + what, true);
+  renderHeader();
   ringTone(true, true);
   if (document.hidden) systemNotify(name(f.from), (call.video ? '🎥 incoming ' : '📞 incoming ') + what, f.convId);
 }
@@ -80,11 +103,56 @@ async function acceptCall() {
     await getMedia(c.video);
     if (call !== c) return;
     c.state = 'connecting';
-    const f = await request(OP.CALL, { kind: 'accept', callId: c.id });
-    if (call !== c) return;
+    const f = await request(OP.CALL, { kind: 'accept', callId: c.id }, OP.CALL_EVT);
+    if (call !== c) { send(OP.CALL, { kind: 'end', callId: c.id }); return; }
     for (let i = 0; i < +f.n; i++) addPeer(c, f['user.' + i]);
     renderPeople();
+    renderHeader();
   } catch (e) { if (call === c) { endLocal('⚠ ' + e.message); } }
+}
+
+function onCallActivity(fields) {
+  const previous = callActivities.get(fields.convId);
+  if (!previous || +fields.sequence > +previous.sequence) {
+    callActivities.set(fields.convId, fields);
+    renderHeader();
+  }
+}
+
+function renderChatCall(c) {
+  const bar = $('chatCall');
+  if (!bar) return;
+  const activity = c && callActivities.get(c.id);
+  const own = c && call?.conv === c.id && call.id;
+  bar.hidden = !activity?.callId && !own;
+  if (bar.hidden) { bar.replaceChildren(); return; }
+  const awaiting = own && call.role === 'callee' && call.state === 'ringing';
+  const occupied = own && !awaiting;
+  const video = own ? call.video : activity.video === 'true';
+  const count = activity?.callId ? +activity.count : 1;
+  const details = (video ? '🎥 Video call' : '📞 Voice call') + ' · ' + count + ' in call';
+  bar.replaceChildren(h('strong', {}, details),
+    h('div', { class: 'row gap wrap' },
+      occupied ? h('button', { onclick: () => { $('callBox').hidden = false; } }, 'Open call')
+        : h('button', { onclick: () => joinChatCall(c, activity), disabled: !!call && !own },
+          awaiting ? 'Accept call' : 'Join call'),
+      occupied ? h('button', { onclick: hangUp }, 'Leave call') : null));
+}
+
+function joinChatCall(c, activity) {
+  if (call) {
+    if (call.conv === c.id && call.role === 'callee' && call.state === 'ringing') {
+      $('callBox').hidden = false;
+      acceptCall();
+    }
+    return;
+  }
+  if (!activity?.callId) return;
+  const group = c.id.startsWith('grp:');
+  call = newCall({ id: activity.callId, conv: c.id, group, video: activity.video === 'true',
+    role: 'callee', title: group ? title(c) : name(peer(c)) });
+  showCall('joining call…', false);
+  acceptCall();
 }
 
 function hangUp() {
@@ -113,6 +181,7 @@ function endLocal(text) {
   $('callLocal').srcObject = null;
   $('callTiles').replaceChildren();
   $('callBox').hidden = true;
+  renderHeader();
   if (text) toast(text + (c.startedAt ? ' · ' + clock(Date.now() - c.startedAt) : ''));
 }
 
@@ -190,6 +259,7 @@ function onCallEvent(f) {
     if (p) dropPeer(c, p);
     toast(name(f.userId) + ' left');
     if (c.mode === 'relay') rotateSenderKey(c); // the person who left can no longer read what follows
+    if (!c.peers.size) setCallStatus('waiting for others…');
     renderPeople();
     return;
   }
@@ -489,16 +559,19 @@ async function startRelay(c) {
   // Every second: the round trip is one of the ladder's trouble signals (measured: 2 s pings made a step-down take 3 s).
   // Every 500 ms (a backlog shows up sooner); every 250 ms while the queue guard drains, so video
   // resumes as soon as the path is clear. A ping and its answer are about 60 bytes each.
-  r.lastPing = 0; r.pings = [];
+  r.lastPing = 0; r.pings = new Map();
   c.timers.push(setInterval(() => {
-    if (call !== c || !c.relay) return;
+    if (call !== c || c.relay !== r || !r.sendKey || r.rekeys) return;
     // A ping still unanswered is a backlog already: the guard need not wait for its late answer.
     // (Only to start draining: an unanswered ping is a lower bound, never proof the path is clear.)
-    if (!r.draining && r.pings.length && u32(nowMs() - r.pings[0]) > (c.rtt || 0)) guardQueue(c, u32(nowMs() - r.pings[0]));
+    if (!c.group && !r.draining && r.pings.size) {
+      const waiting = u32(nowMs() - r.pings.keys().next().value);
+      if (waiting > (c.rtt || 0)) guardQueue(c, waiting);
+    }
     if (!r.draining && performance.now() - r.lastPing < 500) return;
     r.lastPing = performance.now();
-    if (r.pings.length < 40) r.pings.push(nowMs());
-    sendPacket(c, PKT.PING, 0, new Uint8Array(0), r.pings[r.pings.length - 1]);
+    const sent = nowMs(), users = [...c.peers.values()].filter((p) => p.relay).map((p) => p.user);
+    if (trackRelayProbe(r.pings, sent, users)) sendPacket(c, PKT.PING, 0, new Uint8Array(0), sent);
   }, 250));
 }
 
@@ -948,9 +1021,15 @@ function onPacket(c, p, data) {
   if (type === PKT.PING) { sendPacket(c, PKT.PONG, 0, pr.tagBytes || (pr.tagBytes = unb64(pr.tag)), time); return; }
   if (type === PKT.PONG) {
     if (b64(body) !== b64(r.sendTag)) return;
-    const at = r.pings.indexOf(time);
-    if (at >= 0) r.pings.splice(0, at + 1); // answered (older unanswered ones are lost, not pending)
-    showPing(u32(nowMs() - time)); guardQueue(c);
+    if (!r.pings || !acceptRelayProbe(r.pings, time, p.user)) return;
+    const at = nowMs(), rtt = u32(at - time);
+    if (c.group) {
+      pr.ping = { at, rtt };
+      showPing(groupRelayPing([...c.peers.values()].map((peer) => peer.relay?.ping), at));
+    } else {
+      showPing(rtt);
+      guardQueue(c);
+    }
     return;
   }
   if (type === PKT.AUDIO) {
@@ -1083,18 +1162,21 @@ function mulawDecode(b) {
 // ---- screen ----
 async function getMedia(video) {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('calls need HTTPS and a modern browser');
+  const c = call;
   try {
-    call.stream = await navigator.mediaDevices.getUserMedia({
+    const stream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1, sampleRate: 48000 },
-      video: video ? (call.v2 ? { height: { ideal: qualityFor(callPrefs.mode).direct.h }, frameRate: { ideal: 30, max: 30 }, facingMode: 'user' }
+      video: video ? (c.v2 ? { height: { ideal: qualityFor(callPrefs.mode).direct.h }, frameRate: { ideal: 30, max: 30 }, facingMode: 'user' }
         : { width: { ideal: CALL.W }, height: { ideal: CALL.H }, frameRate: { ideal: CALL.FPS, max: CALL.FPS }, facingMode: 'user' }) : false,
     });
-    call.stream.getAudioTracks().forEach((t) => { t.contentHint = 'speech'; });
-    if (video && call.v2) probeCamera(call); // during ringing: measured before the call connects
+    if (call !== c) { stream.getTracks().forEach((t) => t.stop()); return; }
+    c.stream = stream;
+    c.stream.getAudioTracks().forEach((t) => { t.contentHint = 'speech'; });
+    if (video && c.v2) probeCamera(c); // during ringing: measured before the call connects
   } catch (e) {
     throw new Error(e.name === 'NotAllowedError' ? 'allow the microphone' + (video ? ' and camera' : '') + ' to call' : 'no microphone found');
   }
-  $('callLocal').srcObject = call.stream;
+  $('callLocal').srcObject = c.stream;
   $('callLocal').hidden = !video;
 }
 
@@ -1252,6 +1334,11 @@ $('callBtn').onclick = () => startCall(false);
 $('videoBtn').onclick = () => startCall(true);
 $('callAccept').onclick = acceptCall;
 $('callEnd').onclick = hangUp;
+$('callChat')?.addEventListener('click', () => {
+  $('callBox').hidden = true;
+  if (call?.conv && S.active !== call.conv) openChat(call.conv);
+  renderHeader();
+});
 $('callMic').onclick = toggleMic;
 $('callCam').onclick = toggleCam;
 $('callHand').onclick = toggleHand;
