@@ -1870,6 +1870,14 @@ public final class EmberTestSuite {
                 callCommand(alice, 6, Map.of("kind", "key", "callId", callId, "to", "bob", "data", "late"));
                 assertEquals("404", wsFields(alice, WireOpcodes.EVT_ERROR).get("code"), "A finished call accepted signals");
 
+                callCommand(bob, 7, Map.of("kind", "ring", "convId", "dm:alice:bob"));
+                String declinedId = wsCallKind(bob, "ringing").get("callId");
+                assertEquals(declinedId, wsCallKind(alice, "ring").get("callId"), "Callee missed the new call");
+                callCommand(alice, 7, Map.of("kind", "decline", "callId", declinedId));
+                assertEquals("declined", wsCallKind(bob, "end").get("reason"),
+                        "Decline did not reach the caller's ringing device");
+                wsCallKind(alice, "end"); // stop ringing on the recipient's devices
+
                 // Group call: everyone who joins hears everyone else; leaving keeps the call going.
                 try (WsClient dave = wsOpen(trust, password, port, null)) {
                     wsSend(dave.out(), FrameFactory.command(WireOpcodes.CMD_AUTH_REGISTER, 1,

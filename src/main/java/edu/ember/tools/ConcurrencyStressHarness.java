@@ -115,12 +115,13 @@ public final class ConcurrencyStressHarness {
             if (message.conversationSequence() != expectedSequence++) {
                 throw new IllegalStateException("Conversation sequence is not strictly increasing");
             }
-            String[] parts = message.body().split("-");
+            // The server stores encrypted bodies, so check the sequence encoded in the test message ID.
+            String[] parts = message.clientMsgId().split("-");
             int sender = Integer.parseInt(parts[1]);
             int senderIndex = Integer.parseInt(parts[2]);
             if (!message.senderUserId().equals(username(sender))
-                    || senderIndex <= lastIndex[sender][0]) {
-                throw new IllegalStateException("Per-sender order changed for " + message.body());
+                    || senderIndex >= PER_CLIENT || senderIndex != lastIndex[sender][0] + 1) {
+                throw new IllegalStateException("Per-sender order changed for " + message.clientMsgId());
             }
             lastIndex[sender][0] = senderIndex;
         }

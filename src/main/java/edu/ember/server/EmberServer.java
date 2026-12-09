@@ -412,7 +412,7 @@ public final class EmberServer implements AutoCloseable {
     private void disconnect(ConnectionHandler handler) {
         var call = callRegistry.callOf(handler);
         if (call != null && handler.userId != null && call.deviceOf(handler.userId) == handler) {
-            leaveCall(call, handler.userId, "ended");
+            leaveCall(call, handler.userId, "ended", handler);
         }
         if (handler.userId != null && removeOnline(handler.userId, handler)) {
             broadcastPresence(handler.userId, false);
@@ -1050,14 +1050,14 @@ public final class EmberServer implements AutoCloseable {
                         // Only this person stops ringing; the call goes on for the others.
                         sendToUser(userId, callEvent(call, "end", java.util.Map.of("reason", "declined")), this);
                     } else if (call.deviceOf(userId) == null) {
-                        leaveCall(call, call.caller, "declined");
+                        leaveCall(call, call.caller, "declined", this);
                     }
                 }
                 case "end" -> {
                     if (call.deviceOf(userId) == this) {
-                        leaveCall(call, userId, "ended");
+                        leaveCall(call, userId, "ended", this);
                     } else if (!call.group && call.deviceOf(userId) == null) {
-                        leaveCall(call, call.caller, "declined");
+                        leaveCall(call, call.caller, "declined", this);
                     }
                 }
                 case "handoff-prepare" -> prepareHandoff(frame.correlationId(), call);
@@ -1346,7 +1346,7 @@ public final class EmberServer implements AutoCloseable {
             var call = callRegistry.callOfUser(target);
             if (call != null && call.conversationId.equals("grp:" + groupId)
                     && !participantsOf(call.conversationId).contains(target)) {
-                leaveCall(call, target, "ended"); // removed from the group: out of its call too
+                leaveCall(call, target, "ended", null); // removed from the group: out of its call too
             }
             sendGroupUpdate(frame.correlationId(), groupId);
         }
@@ -2257,7 +2257,8 @@ public final class EmberServer implements AutoCloseable {
      * Someone leaves a call. The others hear "left", or "end" when that finished the call;
      * anyone still ringing stops; the person's own other devices stop too.
      */
-    private void leaveCall(CallRegistry.Call<ConnectionHandler> call, String who, String reason) {
+    private void leaveCall(CallRegistry.Call<ConnectionHandler> call, String who, String reason,
+                           ConnectionHandler initiator) {
         var before = call.participants();
         boolean over = callRegistry.leave(call, who);
         for (var entry : before.entrySet()) {
@@ -2274,7 +2275,7 @@ public final class EmberServer implements AutoCloseable {
                 }
             }
         }
-        sendToUser(who, callEvent(call, "end", java.util.Map.of("reason", reason)), before.get(who));
+        sendToUser(who, callEvent(call, "end", java.util.Map.of("reason", reason)), initiator);
     }
 
     private static void sendToDevice(ConnectionHandler device, edu.ember.common.protocol.WireFrame event) {
